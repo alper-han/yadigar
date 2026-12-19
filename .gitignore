@@ -1,0 +1,18 @@
+# Rust and build output
+/target/
+Cargo.lock~
+*.rs.bk
+
+# Nix local build links
+/result
+/result-*
+
+# Local development state
+.direnv/
+
+# Editors and operating systems
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store

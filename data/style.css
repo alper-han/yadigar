@@ -1,0 +1,353 @@
+/* Yadigar built-in style. Colors come only from the --yd-* properties so a
+   user theme (theme.css) can override them, or any rule below. */
+
+window.yd-window,
+window.yd-window > contents {
+  background: transparent;
+  box-shadow: none;
+}
+
+.yd-scrim {
+  background-color: rgba(0, 0, 0, 0.35);
+}
+
+@keyframes yd-appear {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+
+.yd-panel {
+  background-color: color-mix(in srgb, var(--yd-bg) 94%, transparent);
+  border: 1px solid color-mix(in srgb, var(--yd-fg) 10%, transparent);
+  border-radius: 28px;
+  color: var(--yd-fg);
+}
+
+.yd-panel.yd-appear {
+  animation: yd-appear 180ms cubic-bezier(0.33, 1, 0.68, 1);
+}
+
+.yd-heading {
+  font-size: 24px;
+  font-weight: 600;
+  color: var(--yd-fg);
+}
+
+button.yd-chip,
+button.yd-icon,
+menubutton.yd-chip > button,
+menubutton.yd-icon > button {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: var(--yd-muted);
+  min-height: 32px;
+  transition: background-color 150ms, color 150ms;
+}
+
+button.yd-chip,
+menubutton.yd-chip > button {
+  border-radius: 14px;
+  padding: 0 10px;
+}
+
+button.yd-icon,
+menubutton.yd-icon > button {
+  border-radius: 16px;
+  min-width: 32px;
+  padding: 0;
+}
+
+button.yd-chip:hover,
+button.yd-icon:hover,
+menubutton.yd-chip > button:hover,
+menubutton.yd-icon > button:hover,
+menubutton > button:checked {
+  background-color: color-mix(in srgb, var(--yd-fg) 8%, transparent);
+  color: var(--yd-fg);
+}
+
+button.yd-chip.yd-on,
+button.yd-icon.yd-on {
+  color: var(--yd-accent);
+  background-color: color-mix(in srgb, var(--yd-accent) 15%, transparent);
+}
+
+button.yd-icon.yd-star.yd-on {
+  background: transparent;
+}
+
+.yd-search {
+  background-color: var(--yd-surface-high);
+  border-radius: 16px;
+  min-height: 46px;
+  padding: 0 6px 0 14px;
+  color: var(--yd-muted);
+}
+
+.yd-search:focus-within {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--yd-accent) 42%, transparent);
+}
+
+.yd-search text {
+  background: none;
+  color: var(--yd-fg);
+  caret-color: var(--yd-accent);
+  font-size: 15px;
+}
+
+.yd-search text > placeholder {
+  color: var(--yd-muted);
+}
+
+.yd-search text selection {
+  background-color: color-mix(in srgb, var(--yd-accent) 35%, transparent);
+}
+
+.yd-tabs button {
+  min-height: 38px;
+  padding: 0 4px;
+  border-radius: 14px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: var(--yd-muted);
+  font-size: 14px;
+  font-weight: 600;
+  transition: background-color 180ms, color 180ms;
+}
+
+.yd-tabs button:hover {
+  color: var(--yd-accent);
+}
+
+.yd-tabs button.yd-active {
+  color: var(--yd-accent);
+  background-color: color-mix(in srgb, var(--yd-accent) 17%, transparent);
+}
+
+.yd-count {
+  font-size: 11px;
+  font-weight: 400;
+  border-radius: 10px;
+  padding: 1px 6px;
+  background-color: color-mix(in srgb, currentColor 11%, transparent);
+}
+
+.yd-list,
+.yd-list > viewport,
+gridview.yd-grid {
+  background: transparent;
+}
+
+gridview.yd-grid > child {
+  padding: 4px;
+  background: transparent;
+  border-radius: 16px;
+  outline: none;
+}
+
+gridview.yd-grid > child:selected {
+  background: transparent;
+}
+
+gridview.yd-grid.yd-fade {
+  animation: yd-fade 155ms ease-out;
+}
+
+@keyframes yd-fade {
+  from { opacity: 0.45; }
+  to { opacity: 1; }
+}
+
+.yd-tile {
+  background-color: var(--yd-surface);
+  border: 2px solid transparent;
+  border-radius: 16px;
+  color: var(--yd-fg);
+  transition: background-color 100ms, transform 140ms cubic-bezier(0.33, 1, 0.68, 1);
+}
+
+.yd-tile:hover {
+  background-color: var(--yd-surface-high);
+}
+
+gridview.yd-grid > child:selected .yd-tile {
+  background-color: color-mix(in srgb, var(--yd-accent) 12%, var(--yd-surface));
+  border-color: var(--yd-accent);
+}
+
+.yd-square:hover {
+  transform: scale(1.035);
+}
+
+.yd-badge {
+  border-radius: 12px;
+  color: var(--yd-accent);
+  background-color: color-mix(in srgb, var(--yd-accent) 12%, transparent);
+}
+
+.yd-badge.yd-a2 {
+  color: var(--yd-accent-2);
+  background-color: color-mix(in srgb, var(--yd-accent-2) 12%, transparent);
+}
+
+.yd-badge.yd-a3 {
+  color: var(--yd-accent-3);
+  background-color: color-mix(in srgb, var(--yd-accent-3) 12%, transparent);
+}
+
+.yd-badge.yd-swatch,
+.yd-badge.yd-thumb {
+  background: none;
+}
+
+.yd-row-title {
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.yd-mono {
+  font-family: monospace;
+}
+
+.yd-sub {
+  font-size: 12px;
+  color: var(--yd-muted);
+}
+
+.yd-strip {
+  background-color: color-mix(in srgb, var(--yd-bg) 90%, transparent);
+  border-radius: 10px;
+  color: var(--yd-fg);
+  font-size: 11px;
+  padding: 3px 4px;
+  opacity: 0;
+  transition: opacity 120ms;
+}
+
+.yd-square:hover .yd-strip,
+gridview.yd-grid > child:selected .yd-strip {
+  opacity: 1;
+}
+
+button.yd-float {
+  background-color: color-mix(in srgb, var(--yd-bg) 90%, transparent);
+  opacity: 0;
+  transition: opacity 120ms;
+}
+
+.yd-square:hover button.yd-float,
+gridview.yd-grid > child:selected button.yd-float,
+button.yd-float.yd-on {
+  opacity: 1;
+}
+
+button.yd-icon.yd-star.yd-float.yd-on {
+  background-color: color-mix(in srgb, var(--yd-bg) 90%, transparent);
+}
+
+.yd-sep {
+  background-color: color-mix(in srgb, var(--yd-fg) 9%, transparent);
+  min-height: 1px;
+}
+
+.yd-key {
+  background-color: var(--yd-surface-high);
+  border-radius: 7px;
+  color: var(--yd-fg);
+  font-size: 11px;
+  padding: 2px 6px;
+}
+
+.yd-hint {
+  color: var(--yd-muted);
+  font-size: 12px;
+}
+
+.yd-error {
+  color: var(--yd-error);
+}
+
+.yd-empty-icon {
+  color: var(--yd-accent);
+}
+
+.yd-empty-label {
+  color: var(--yd-muted);
+}
+
+popover.yd-menu > contents,
+.yd-menu-box {
+  background-color: var(--yd-surface-high);
+  border: 1px solid color-mix(in srgb, var(--yd-fg) 14%, transparent);
+  border-radius: 18px;
+  color: var(--yd-fg);
+  padding: 7px;
+}
+
+.yd-menu-box {
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+}
+
+popover.yd-menu button,
+.yd-menu-box button {
+  background: transparent;
+  border: none;
+  border-radius: 12px;
+  box-shadow: none;
+  color: var(--yd-fg);
+  min-height: 38px;
+  padding: 0 12px;
+  font-weight: 400;
+}
+
+popover.yd-menu button:hover,
+popover.yd-menu button:focus-visible,
+.yd-menu-box button.yd-current {
+  background-color: color-mix(in srgb, var(--yd-accent) 15%, transparent);
+}
+
+popover.yd-menu button:focus-visible {
+  outline: 2px solid var(--yd-accent);
+  outline-offset: -2px;
+}
+
+popover.yd-menu button image,
+.yd-menu-box button image {
+  color: var(--yd-accent);
+}
+
+.yd-menu-heading {
+  color: var(--yd-muted);
+  font-size: 12px;
+  font-weight: 600;
+  margin: 6px 12px 2px;
+}
+
+.yd-preview {
+  background-color: var(--yd-bg);
+  border-radius: 28px;
+  color: var(--yd-fg);
+}
+
+.yd-preview-title {
+  font-size: 21px;
+  font-weight: 700;
+}
+
+.yd-preview scrolledwindow,
+.yd-preview textview,
+.yd-preview textview > text {
+  background: transparent;
+  color: var(--yd-fg);
+}
+
+.yd-preview .yd-path {
+  color: var(--yd-muted);
+}
+
+.yd-qr {
+  background-color: #ffffff;
+  border-radius: 12px;
+}

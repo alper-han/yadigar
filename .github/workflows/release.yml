@@ -1,0 +1,236 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        type: boolean
+        description: Publish an existing version tag after verification
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  CARGO_BUILD_JOBS: "2"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+jobs:
+  preflight:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+        run: |
+          set -euo pipefail
+          scripts/release.sh preflight "$PUBLISH" >> "$GITHUB_OUTPUT"
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+  ci:
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+  source:
+    needs: [preflight, ci]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          export LC_ALL=C
+          scripts/package.sh source source
+          cd source
+          sha256sum -- * >receipt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: source-all-${{ github.sha }}-${{ github.run_attempt }}
+          path: source/
+          if-no-files-found: error
+          retention-days: 7
+  packages:
+    needs: [preflight, source]
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.preflight.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.target == 'appimage' && 150 || 90 }}
+    env:
+      TARGET: ${{ matrix.target }}
+      ARCH: ${{ matrix.arch }}
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: source-all-${{ github.sha }}-${{ github.run_attempt }}
+          path: source
+      - run: |
+          export LC_ALL=C
+          [[ $(uname -m) == "$ARCH" ]]
+          (cd source && sha256sum "yadigar-$VERSION.tar.gz" | cmp - receipt)
+          export SOURCE_ARCHIVE="$PWD/source/yadigar-$VERSION.tar.gz"
+          scripts/platform.sh "$TARGET"
+          cd "target/dist/$TARGET/$ARCH"
+          sha256sum -- * >receipt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}-${{ matrix.arch }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: target/dist/${{ matrix.target }}/${{ matrix.arch }}/
+          if-no-files-found: error
+          retention-days: 7
+  prepare:
+    needs: [preflight, packages]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      digest: ${{ steps.bundle.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download only this attempt's verified inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MATRIX: ${{ needs.preflight.outputs.matrix }}
+        run: |
+          jq -r '"source-all", (.include[] | .target + "-" + .arch)' <<< "$MATRIX" >groups
+          while read -r group; do
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" \
+              --name "$group-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT" --dir "inputs/$group"
+          done <groups
+      - id: bundle
+        env:
+          VERIFY_KEY: ${{ vars.YADIGAR_VERIFY_KEY }}
+        run: |
+          if [[ -n $VERIFY_KEY ]]; then
+            printf '%s\n' "$VERIFY_KEY" | openssl pkey -pubin -pubout | cmp - yadigar.pub
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libarchive-tools squashfs-tools
+          scripts/release.sh merge inputs assets
+          scripts/release.sh prepare assets
+          sha256sum assets/SHA256SUMS | awk '{print "digest=" $1}' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: assets-both-${{ github.sha }}-${{ github.run_attempt }}
+          path: assets/
+          if-no-files-found: error
+          retention-days: 7
+  sign:
+    if: needs.preflight.outputs.publish == 'true' && startsWith(github.ref, 'refs/tags/v')
+    needs: [preflight, prepare]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: assets-both-${{ github.sha }}-${{ github.run_attempt }}
+          path: assets
+      - name: Sign the approved manifest
+        working-directory: assets
+        env:
+          EXPECTED: ${{ needs.prepare.outputs.digest }}
+          SIGNING_KEY: ${{ secrets.YADIGAR_SIGNING_KEY }}
+          VERIFY_KEY: ${{ vars.YADIGAR_VERIFY_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keys=$(mktemp -d "$RUNNER_TEMP/keys.XXXXXXXX")
+          trap 'rm -rf "$keys"' EXIT
+          printf '%s\n' "$SIGNING_KEY" >"$keys/private"
+          unset SIGNING_KEY
+          printf '%s\n' "$VERIFY_KEY" >"$keys/public"
+          printf '%s  SHA256SUMS\n' "$EXPECTED" | sha256sum -c --strict -
+          openssl version | grep '^OpenSSL 3\.'
+          openssl pkey -pubin -in "$keys/public" -text -noout | grep -i '^ED25519 '
+          openssl pkeyutl -sign -rawin -inkey "$keys/private" -in SHA256SUMS -out SHA256SUMS.sig
+          rm "$keys/private"
+          openssl pkeyutl -verify -rawin -pubin -inkey "$keys/public" -in SHA256SUMS -sigfile SHA256SUMS.sig
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signature-both-${{ github.sha }}-${{ github.run_attempt }}
+          path: assets/SHA256SUMS.sig
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: [preflight, prepare, sign]
+    if: needs.preflight.outputs.publish == 'true' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: assets-both-${{ github.sha }}-${{ github.run_attempt }}
+          path: assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signature-both-${{ github.sha }}-${{ github.run_attempt }}
+          path: assets
+      - name: Verify local files and the uploaded draft before publication
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERIFY_KEY: ${{ vars.YADIGAR_VERIFY_KEY }}
+          EXPECTED: ${{ needs.prepare.outputs.digest }}
+          TAG: v${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          shopt -s dotglob
+          [[ $GITHUB_REF == "refs/tags/$TAG" ]]
+          printf '%s  SHA256SUMS\n' "$EXPECTED" | sha256sum -c --strict -
+          printf '%s\n' "$VERIFY_KEY" >"$RUNNER_TEMP/public"
+          openssl pkeyutl -verify -rawin -pubin -inkey "$RUNNER_TEMP/public" -in SHA256SUMS -sigfile SHA256SUMS.sig
+          for file in *; do [[ -f $file && ! -L $file && -s $file ]]; done
+          { cut -c67- SHA256SUMS; printf '%s\n' SHA256SUMS SHA256SUMS.sig; } | sort | cmp - <(printf '%s\n' *)
+          sha256sum -c --strict SHA256SUMS
+          remote() {
+            [[ $(gh api "repos/$GH_REPO/commits/$GITHUB_REF" --jq .sha) == "$GITHUB_SHA" ]]
+            [[ $(gh api "repos/$GH_REPO/compare/$GITHUB_SHA...main" --jq .merge_base_commit.sha) == "$GITHUB_SHA" ]]
+          }
+          remote
+          gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" | jq -e --arg t "$TAG" 'all(.[][]; .tag_name != $t)'
+          gh release create "$TAG" --verify-tag --draft --title "Yadigar $TAG" --notes-file - <<EOF
+          Clipboard history for Wayland and X11 on Linux, available for x86_64 and ARM64.
+
+          - Debian 13 and Ubuntu 26.04: use the DEB package.
+          - Fedora 44/45 and openSUSE Tumbleweed: choose the RPM matching your distribution.
+          - Arch Linux and Arch Linux ARM: use the matching pkg.tar.zst package.
+          - For a portable build, choose the AppImage for your CPU.
+
+          [Verify the signature and install](https://github.com/$GH_REPO/blob/$TAG/README.md#get-started) before running the package. Each build includes a separate SPDX inventory.
+          EOF
+          id=$(gh release view "$TAG" --json databaseId,isDraft --jq 'select(.isDraft) | .databaseId')
+          [[ $id =~ ^[0-9]+$ ]]
+          gh release upload "$TAG" ./*
+          sha256sum -- * | awk '{print $2 " sha256:" $1}' | sort >"$RUNNER_TEMP/local"
+          gh api "repos/$GH_REPO/releases/$id" | jq -er --arg t "$TAG" '
+            select(.draft and .tag_name == $t and all(.assets[]; .state == "uploaded"))
+            | .assets[] | .name + " " + .digest
+          ' | sort | cmp - "$RUNNER_TEMP/local"
+          remote
+          gh api -X PATCH "repos/$GH_REPO/releases/$id" -F draft=false --jq .html_url

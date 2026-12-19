@@ -1,0 +1,16 @@
+[
+  {"target": "debian13", "arch": "x86_64", "release": true},
+  {"target": "debian13", "arch": "aarch64", "release": true},
+  {"target": "ubuntu2604", "arch": "x86_64", "release": false},
+  {"target": "ubuntu2604", "arch": "aarch64", "release": false},
+  {"target": "fedora44", "arch": "x86_64", "release": true},
+  {"target": "fedora44", "arch": "aarch64", "release": true},
+  {"target": "fedora45", "arch": "x86_64", "release": true},
+  {"target": "fedora45", "arch": "aarch64", "release": true},
+  {"target": "tumbleweed", "arch": "x86_64", "release": true},
+  {"target": "tumbleweed", "arch": "aarch64", "release": true},
+  {"target": "arch", "arch": "x86_64", "release": true},
+  {"target": "arch", "arch": "aarch64", "release": true},
+  {"target": "appimage", "arch": "x86_64", "release": true},
+  {"target": "appimage", "arch": "aarch64", "release": true}
+]

@@ -1,0 +1,177 @@
+{
+  "stable": "1.100.1",
+  "images": {
+    "arch": "docker.io/library/archlinux@sha256:77c25013573c376b92eb96021aa0e2920d7430c0cb81c44dcfe98838d4b05b4a",
+    "archbase": "docker.io/library/archlinux@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c",
+    "debian12": "docker.io/library/debian@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c",
+    "debian13": "docker.io/library/debian@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747",
+    "fedora44": "docker.io/library/fedora@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e",
+    "fedora45": "docker.io/library/fedora@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c",
+    "tumbleweed": "docker.io/opensuse/tumbleweed@sha256:cf6bcd75955f9f310bf193b534b9a89cb9a6111a0c61a0d64822293d237e2caa",
+    "ubuntu2404": "docker.io/library/ubuntu@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18",
+    "ubuntu2604": "docker.io/library/ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd"
+  },
+  "tools": {
+    "crossmacro": {
+      "x86_64": {
+        "version": "1.5.3",
+        "url": "https://github.com/alper-han/CrossMacro/releases/download/v1.5.3/crossmacro-1.5.3_amd64.deb",
+        "sha256": "57a20c2f8858a04b85622276b53d023f87dc5e454af8333684860f283553d06b"
+      },
+      "aarch64": {
+        "version": "1.5.3",
+        "url": "https://github.com/alper-han/CrossMacro/releases/download/v1.5.3/crossmacro-1.5.3_arm64.deb",
+        "sha256": "79b3af043c1414dc2fe495a486ec086c8c5a2477331f9f9652bf0d077f771e03"
+      }
+    },
+    "rustup": {
+      "x86_64": {
+        "version": "1.29.4",
+        "url": "https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init",
+        "sha256": "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13"
+      },
+      "aarch64": {
+        "version": "1.29.4",
+        "url": "https://static.rust-lang.org/rustup/archive/1.29.4/aarch64-unknown-linux-gnu/rustup-init",
+        "sha256": "62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125"
+      }
+    },
+    "actionlint": {
+      "x86_64": {
+        "version": "v1.7.12",
+        "url": "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz",
+        "sha256": "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+      },
+      "aarch64": {
+        "version": "v1.7.12",
+        "url": "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_arm64.tar.gz",
+        "sha256": "325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6"
+      }
+    },
+    "cargo-deny": {
+      "x86_64": {
+        "version": "0.22.3",
+        "url": "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz",
+        "sha256": "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
+      },
+      "aarch64": {
+        "version": "0.22.3",
+        "url": "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-aarch64-unknown-linux-musl.tar.gz",
+        "sha256": "7058ed596d0c395c793f8b9da2a5f9c1701bcf80988bead0e3774b30fc15b68d"
+      }
+    },
+    "cargo-machete": {
+      "x86_64": {
+        "version": "v0.10.1",
+        "url": "https://github.com/bnjbvr/cargo-machete/releases/download/v0.10.1/cargo-machete-v0.10.1-x86_64-unknown-linux-musl.tar.gz",
+        "sha256": "785d381985140ffa172246d82089adeb7f2eb9c774d961c48f77a4494023afb5"
+      },
+      "aarch64": {
+        "version": "v0.10.1",
+        "url": "https://github.com/bnjbvr/cargo-machete/releases/download/v0.10.1/cargo-machete-v0.10.1-aarch64-unknown-linux-musl.tar.gz",
+        "sha256": "32271da65eee1b52af60aad7ed34c0466d05b58988fbaeadda510bcef5765282"
+      }
+    },
+    "syft": {
+      "x86_64": {
+        "version": "v1.58.0",
+        "url": "https://github.com/anchore/syft/releases/download/v1.58.0/syft_1.58.0_linux_amd64.tar.gz",
+        "sha256": "8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8"
+      },
+      "aarch64": {
+        "version": "v1.58.0",
+        "url": "https://github.com/anchore/syft/releases/download/v1.58.0/syft_1.58.0_linux_arm64.tar.gz",
+        "sha256": "3d9c44f7ce58599d3bd81461dfec1db79d0df5590485376831b079896448b1e2"
+      }
+    },
+    "appimagetool": {
+      "x86_64": {
+        "version": "2026-11-06T00:48:31Z",
+        "url": "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage",
+        "sha256": "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03"
+      },
+      "aarch64": {
+        "version": "2026-11-06T00:48:24Z",
+        "url": "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-aarch64.AppImage",
+        "sha256": "d6a061996de690434996c2a523eafedd0a23780aaf02d69ce364537e71607e94"
+      }
+    },
+    "type2-runtime": {
+      "x86_64": {
+        "version": "2026-10-19T20:37:12Z",
+        "url": "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64",
+        "sha256": "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46"
+      },
+      "aarch64": {
+        "version": "2026-10-19T20:36:49Z",
+        "url": "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-aarch64",
+        "sha256": "9a72a744d221576c9347ec074243acc5c3c7568896b12714e0e82e9f0bf47900"
+      }
+    }
+  },
+  "sources": {
+    "fontconfig": {
+      "version": "2.15.0",
+      "url": "https://deb.debian.org/debian/pool/main/f/fontconfig/fontconfig_2.15.0.orig.tar.xz",
+      "sha256": "63a0658d0e06e0fa886106452b58ef04f21f58202ea02a94c39de0d3335d7c0e"
+    },
+    "meson": {
+      "version": "1.7.0",
+      "url": "https://deb.debian.org/debian/pool/main/m/meson/meson_1.7.0.orig.tar.gz",
+      "sha256": "08efbe84803eed07f863b05092d653a9d348f7038761d900412fddf56deb0284"
+    },
+    "glib2.0": {
+      "version": "2.84.4",
+      "url": "https://deb.debian.org/debian/pool/main/g/glib2.0/glib2.0_2.84.4.orig.tar.xz",
+      "sha256": "8a9ea10943c36fc117e253f80c91e477b673525ae45762942858aef57631bb90"
+    },
+    "cairo": {
+      "version": "1.18.4",
+      "url": "https://deb.debian.org/debian/pool/main/c/cairo/cairo_1.18.4.orig.tar.xz",
+      "sha256": "445ed8208a6e4823de1226a74ca319d3600e83f6369f99b14265006599c32ccb"
+    },
+    "harfbuzz": {
+      "version": "10.2.0",
+      "url": "https://deb.debian.org/debian/pool/main/h/harfbuzz/harfbuzz_10.2.0.orig.tar.xz",
+      "sha256": "620e3468faec2ea8685d32c46a58469b850ef63040b3565cde05959825b48227"
+    },
+    "pango1.0": {
+      "version": "1.56.3",
+      "url": "https://deb.debian.org/debian/pool/main/p/pango1.0/pango1.0_1.56.3.orig.tar.xz",
+      "sha256": "2606252bc25cd8d24e1b7f7e92c3a272b37acd6734347b73b47a482834ba2491"
+    },
+    "wayland": {
+      "version": "1.23.1",
+      "url": "https://deb.debian.org/debian/pool/main/w/wayland/wayland_1.23.1.orig.tar.gz",
+      "sha256": "158ec49af498f2558c7fbf7e8b070d010d4e270cc6076003a18a6c813f87e244"
+    },
+    "wayland-protocols": {
+      "version": "1.44",
+      "url": "https://deb.debian.org/debian/pool/main/w/wayland-protocols/wayland-protocols_1.44.orig.tar.xz",
+      "sha256": "3df1107ecf8bfd6ee878aeca5d3b7afd81248a48031e14caf6ae01f14eebb50e"
+    },
+    "gtk4": {
+      "version": "4.18.6+ds",
+      "url": "https://deb.debian.org/debian/pool/main/g/gtk4/gtk4_4.18.6+ds.orig.tar.xz",
+      "sha256": "02494d266ccfc6a0c54bb364573c429025bc42698a9fed1fdf9905f414e52332"
+    },
+    "gtk4-layer-shell": {
+      "version": "1.0.4",
+      "url": "https://deb.debian.org/debian/pool/main/g/gtk4-layer-shell/gtk4-layer-shell_1.0.4.orig.tar.gz",
+      "sha256": "7fe327dc3740e4b6f5edfd855e23f84b1ac1ec6854b731047b95df7feb46498b"
+    }
+  },
+  "alarm": {
+    "fingerprint": "68B3537F39A313B3E574D06777193F152BDBE6A6",
+    "rootfs": {
+      "version": "2026-08-05",
+      "url": "https://de3.mirror.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz",
+      "sha256": "42a4eeaa038994ffd31fa173256ef2f0ef511358eeb41b9ea1f8626391b9b319"
+    },
+    "signature": {
+      "version": "2026-08-05",
+      "url": "https://de3.mirror.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz.sig",
+      "sha256": "0157d8cd6261c85205931c766b754d6d56112b28800666fb64add1de192ebe11"
+    }
+  }
+}

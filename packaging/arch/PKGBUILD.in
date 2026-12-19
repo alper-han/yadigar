@@ -1,0 +1,23 @@
+pkgname=yadigar
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Private, session-first clipboard history for Wayland and X11'
+arch=('x86_64' 'aarch64')
+url='https://github.com/alper-han/yadigar'
+license=('MIT OR Apache-2.0')
+depends=('bash' 'gtk4>=4.18' 'gtk4-layer-shell>=1' 'glib2>=2.80' 'librsvg' 'webp-pixbuf-loader' 'hicolor-icon-theme' 'shared-mime-info')
+makedepends=('cargo' 'pkgconf')
+optdepends=('ffmpeg: video and audio previews with fd: support')
+options=('docs' '!strip' '!debug')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('@SHA256@')
+
+build() {
+  cd "$pkgname-$pkgver"
+  if [[ -z ${YADIGAR_BUILT:-} ]]; then cargo build --locked --release; fi
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  scripts/install.sh "${YADIGAR_BUILT:-target/release/yadigar}" "$pkgdir" /usr
+}

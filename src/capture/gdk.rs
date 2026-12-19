@@ -1,0 +1,93 @@
+//! Clipboard monitor through GDK, for X11/XWayland and focus-only Wayland.
+
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::Ordering;
+
+use gtk::prelude::*;
+use gtk::{gdk, gio, glib};
+
+use super::{CHUNK, Choice, GATE, MAX_ITEM, READ_TIMEOUT, Transfer, append};
+use crate::backend::Backend;
+
+async fn read_all(
+    clipboard: &gdk::Clipboard,
+    mime: &str,
+    transfer: &Transfer<'_>,
+    limit: usize,
+) -> Option<Vec<u8>> {
+    let (stream, _) = clipboard
+        .read_future(&[mime], glib::Priority::DEFAULT)
+        .await
+        .ok()?;
+    let mut data = Vec::new();
+    while transfer.current() {
+        let chunk = stream
+            .read_bytes_future(CHUNK, glib::Priority::DEFAULT)
+            .await
+            .ok()?;
+        if chunk.is_empty() {
+            return (!data.is_empty()).then_some(data);
+        }
+        append(&mut data, &chunk, limit)?;
+    }
+    None
+}
+
+pub fn start(display: &gdk::Display, backend: Backend) {
+    let owner_epoch = Cell::new(None);
+    // Never read a replacement selection with the previous owner's MIME policy.
+    let pending = RefCell::new(None::<glib::JoinHandle<()>>);
+    display.clipboard().connect_changed(move |clipboard| {
+        if let Some(task) = pending.take() {
+            task.abort();
+        }
+        if clipboard.is_local() {
+            return;
+        }
+        let formats = clipboard.formats();
+        let types = formats.mime_types();
+        if backend == Backend::X11 {
+            // GDK reports an empty claim on owner change, then loads TARGETS
+            // asynchronously. The initial claim predates this connection: do
+            // not read its TARGETS, or those from before a clear/privacy change.
+            let epoch = GATE.epoch.load(Ordering::Acquire);
+            if types.is_empty() {
+                owner_epoch.set(Some(epoch));
+                return;
+            }
+            if owner_epoch.get() != Some(epoch) {
+                return;
+            }
+        }
+        let mut choice = Choice::default();
+        for mime in types {
+            choice.consider(&mime);
+        }
+        let Some((mime, html)) = choice.pick() else {
+            return;
+        };
+        let Some(transfer) = Transfer::begin() else {
+            return;
+        };
+        let clipboard = clipboard.clone();
+        pending.replace(Some(glib::spawn_future_local(async move {
+            let deadline = std::time::Instant::now() + READ_TIMEOUT;
+            let read = read_all(&clipboard, &mime, &transfer, MAX_ITEM);
+            let data = glib::future_with_timeout(READ_TIMEOUT, read)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let formatted = if let Some(html) = html.filter(|_| transfer.current()) {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                let read = read_all(&clipboard, &html, &transfer, MAX_ITEM - data.len());
+                glib::future_with_timeout(left, read).await.ok().flatten()
+            } else {
+                None
+            };
+            drop(gio::spawn_blocking(move || {
+                transfer.finish(&mime, data, formatted)
+            }));
+        })));
+    });
+}

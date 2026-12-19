@@ -1,0 +1,29 @@
+#!/bin/bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")" && pwd -P)
+cmd=$root/usr/bin/yadigar
+case ${1-} in --version|--help) exec "$cmd" "$@";; esac
+umask 077
+cache=$(mktemp -d)
+trap 'rm -rf -- "$cache"' EXIT
+for name in GSETTINGS_SCHEMA_DIR GDK_PIXBUF_MODULE_FILE GIO_LAUNCH_DESKTOP; do
+  saved=YADIGAR_APPIMAGE_OLD_$name
+  unset "$saved"
+  if [[ -v $name ]]; then export "$saved=${!name}"; fi
+done
+export YADIGAR_APPIMAGE=1 GSETTINGS_SCHEMA_DIR=$root/usr/share/glib-2.0/schemas
+export GDK_PIXBUF_MODULE_FILE=$cache/loaders.cache
+export GIO_LAUNCH_DESKTOP=$root/usr/bin/gio-launch-desktop
+"$root/usr/bin/gdk-pixbuf-query-loaders" "$root"/usr/lib/pixbuf/*.so >"$GDK_PIXBUF_MODULE_FILE"
+# Non-interactive Bash otherwise starts background jobs ignoring SIGINT.
+env --default-signal=INT "$cmd" "$@" &
+pid=$!
+forward() { kill -s "$1" "$pid" 2>/dev/null || :; }
+trap 'forward TERM' TERM
+trap 'forward INT' INT
+trap 'forward HUP' HUP
+while :; do
+  rc=0
+  wait "$pid" || rc=$?
+  kill -0 "$pid" 2>/dev/null || exit "$rc"
+done

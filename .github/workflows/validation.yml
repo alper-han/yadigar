@@ -1,0 +1,92 @@
+name: Validation
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        type: choice
+        options: [all, packages, desktop, performance]
+        default: all
+      arch:
+        type: choice
+        options: [both, x86_64, aarch64]
+        default: both
+permissions:
+  contents: read
+env:
+  CARGO_BUILD_JOBS: "2"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+jobs:
+  plan:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      stable: ${{ steps.plan.outputs.stable }}
+      source: ${{ steps.plan.outputs.source }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          SUITE: ${{ inputs.suite }}
+          ARCH: ${{ inputs.arch }}
+        run: |
+          matrix=$(scripts/matrix.sh "$SUITE" "$ARCH")
+          stable=$(jq -er .stable packaging/inputs.lock)
+          printf 'matrix=%s\nstable=%s\n' "$matrix" "$stable" >> "$GITHUB_OUTPUT"
+          echo "source=source-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          scripts/package.sh source source
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.plan.outputs.source }}
+          path: source/
+          retention-days: 7
+          if-no-files-found: error
+  validate:
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.target == 'appimage' && 150 || 90 }}
+    env:
+      TARGET: ${{ matrix.target }}
+      ARCH: ${{ matrix.arch }}
+      SUITE: ${{ matrix.suite }}
+      BACKEND: ${{ matrix.backend }}
+      STABLE: ${{ needs.plan.outputs.stable }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.plan.outputs.source }}
+          path: source
+      - if: matrix.target == 'appimage' && github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/gtk
+          key: main-bookworm-${{ runner.arch }}-${{ hashFiles('packaging/inputs.lock', 'packaging/appimage/*.sh', 'scripts/container.sh', 'scripts/tool.sh') }}
+      - run: |
+          source scripts/common.sh
+          v=$(version)
+          export SOURCE_ARCHIVE="$PWD/source/yadigar-$v.tar.gz"
+          scripts/validation.sh
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report-${{ matrix.suite }}-${{ matrix.target }}-${{ matrix.arch }}-${{ matrix.backend }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ matrix.suite }}-${{ matrix.target }}-${{ matrix.arch }}*.md
+          if-no-files-found: error
+          retention-days: 7
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screens-${{ matrix.suite }}-${{ matrix.target }}-${{ matrix.arch }}-${{ matrix.backend }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/screens/*.png
+          retention-days: 7
