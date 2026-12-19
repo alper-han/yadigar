@@ -1,0 +1,1195 @@
+//! Panel contents: header, search, tabs, item grid, hints and preview page.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use gtk::{gdk, gio, glib};
+
+use super::{icon, menus, name_button, tile};
+use crate::actions::CopyMode;
+use crate::app;
+use crate::config;
+use crate::i18n::{Lang, Msg, RETENTION, TABS, tr};
+use crate::preview::{self, Body};
+use crate::store::Entry;
+
+const HINTS: [(&str, Msg); 5] = [
+    ("Tab", Msg::HintSwitch),
+    ("Enter", Msg::HintCopy),
+    ("Space", Msg::HintPreview),
+    ("Del", Msg::HintDelete),
+    ("Esc", Msg::HintClose),
+];
+const TAB_ICONS: [&str; 5] = ["notes", "image", "link", "folder", "star"];
+const IMAGES_TAB: usize = 1;
+
+struct Chip {
+    button: gtk::Button,
+    image: gtk::Image,
+    label: gtk::Label,
+}
+
+fn chip_content(icon_name: &str) -> (gtk::Box, gtk::Image, gtk::Label) {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let image = icon(icon_name, 18);
+    let label = gtk::Label::new(None);
+    row.append(&image);
+    row.append(&label);
+    (row, image, label)
+}
+
+fn plain_button(child: &impl IsA<gtk::Widget>, class: &str) -> gtk::Button {
+    let button = gtk::Button::new();
+    button.set_child(Some(child));
+    button.add_css_class(class);
+    button.set_focusable(false);
+    button.set_focus_on_click(false);
+    button
+}
+
+fn menu_button(
+    child: &impl IsA<gtk::Widget>,
+    class: &str,
+    popover: &gtk::Popover,
+    fill: fn(&gtk::Popover),
+) -> gtk::MenuButton {
+    let button = gtk::MenuButton::new();
+    button.set_child(Some(child));
+    button.add_css_class(class);
+    button.set_focusable(false);
+    button.set_focus_on_click(false);
+    button.set_always_show_arrow(false);
+    button.set_popover(Some(popover));
+    // Populate before GTK measures and focuses the first popup, not on show.
+    let popover = popover.clone();
+    button.set_create_popup_func(move |_| fill(&popover));
+    button
+}
+
+pub fn menu_popover() -> gtk::Popover {
+    let popover = gtk::Popover::new();
+    popover.add_css_class("yd-menu");
+    popover.set_has_arrow(false);
+    popover
+}
+
+struct Tab {
+    button: gtk::Button,
+    glyph: gtk::Image,
+    name: gtk::Label,
+    count: gtk::Label,
+}
+
+struct PreviewPage {
+    root: gtk::Box,
+    title: gtk::Label,
+    copy_label: gtk::Label,
+    body: gtk::Box,
+    key: RefCell<Option<String>>,
+    qr: Cell<bool>,
+    cancel: RefCell<Option<gio::Cancellable>>,
+    close: gtk::Button,
+}
+
+pub struct Panel {
+    pub root: gtk::Overlay,
+    heading: gtk::Label,
+    header_state: Cell<Option<(Lang, bool, u32)>>,
+    private: Chip,
+    close: gtk::Button,
+    retention_button: gtk::MenuButton,
+    clear_button: gtk::MenuButton,
+    retention_label: gtk::Label,
+    retention_pop: gtk::Popover,
+    clear_label: gtk::Label,
+    clear_pop: gtk::Popover,
+    settings_pop: gtk::Popover,
+    settings_button: gtk::MenuButton,
+    search: gtk::Text,
+    search_clear: gtk::Button,
+    tabs: Vec<Tab>,
+    stack: gtk::Stack,
+    grid: gtk::GridView,
+    model: gio::ListStore,
+    selection: gtk::SingleSelection,
+    row_factory: gtk::SignalListItemFactory,
+    square_factory: gtk::SignalListItemFactory,
+    empty_icon: gtk::Image,
+    empty_label: gtk::Label,
+    hints: gtk::Box,
+    hint_labels: Vec<gtk::Label>,
+    error: gtk::Label,
+    menu_layer: gtk::Fixed,
+    menu_box: gtk::Box,
+    menu_rows: RefCell<Vec<gtk::Button>>,
+    menu_index: Cell<usize>,
+    preview: PreviewPage,
+    tab: Cell<usize>,
+    delete_down: Cell<bool>,
+}
+
+impl Panel {
+    pub fn new() -> Rc<Self> {
+        let root = gtk::Overlay::new();
+        root.add_css_class("yd-panel");
+        root.set_overflow(gtk::Overflow::Hidden);
+
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        content.set_margin_top(22);
+        content.set_margin_bottom(22);
+        content.set_margin_start(22);
+        content.set_margin_end(22);
+        root.set_child(Some(&content));
+
+        // Header
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        let heading = gtk::Label::new(None);
+        heading.add_css_class("yd-heading");
+        heading.set_hexpand(true);
+        heading.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        heading.set_xalign(0.0);
+        header.append(&heading);
+
+        let (private_box, private_image, private_label) = chip_content("visibility");
+        let private_button = plain_button(&private_box, "yd-chip");
+        header.append(&private_button);
+
+        let retention_pop = menu_popover();
+        let (retention_box, _, retention_label) = chip_content("timer");
+        let retention_button = menu_button(
+            &retention_box,
+            "yd-chip",
+            &retention_pop,
+            menus::fill_retention,
+        );
+        header.append(&retention_button);
+
+        let clear_pop = menu_popover();
+        let (clear_box, _, clear_label) = chip_content("delete_sweep");
+        let clear_button = menu_button(&clear_box, "yd-chip", &clear_pop, menus::fill_clear);
+        header.append(&clear_button);
+
+        let settings_pop = menu_popover();
+        let settings_button = menu_button(
+            &icon("settings", 20),
+            "yd-icon",
+            &settings_pop,
+            menus::fill_settings,
+        );
+        header.append(&settings_button);
+
+        let close_button = plain_button(&icon("close", 20), "yd-icon");
+        close_button.connect_clicked(|_| app::get().hide());
+        header.append(&close_button);
+        content.append(&header);
+
+        // Search
+        let search_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        search_box.add_css_class("yd-search");
+        search_box.append(&icon("search", 22));
+        let search = gtk::Text::new();
+        search.set_hexpand(true);
+        search.set_enable_undo(false);
+        search.set_valign(gtk::Align::Center);
+        search_box.append(&search);
+        let search_clear = plain_button(&icon("close", 18), "yd-icon");
+        search_clear.set_valign(gtk::Align::Center);
+        search_clear.set_visible(false);
+        search_box.append(&search_clear);
+        content.append(&search_box);
+
+        // Tabs
+        let tab_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        tab_row.set_homogeneous(true);
+        tab_row.add_css_class("yd-tabs");
+        let mut tabs = Vec::new();
+        for icon_name in TAB_ICONS {
+            let inner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            inner.set_halign(gtk::Align::Center);
+            let glyph = icon(icon_name, 19);
+            glyph.set_visible(false);
+            inner.append(&glyph);
+            let name = gtk::Label::new(None);
+            name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            let count = gtk::Label::new(Some("0"));
+            count.add_css_class("yd-count");
+            count.set_valign(gtk::Align::Center);
+            inner.append(&name);
+            inner.append(&count);
+            let button = plain_button(&inner, "yd-tab");
+            tab_row.append(&button);
+            tabs.push(Tab {
+                button,
+                glyph,
+                name,
+                count,
+            });
+        }
+        content.append(&tab_row);
+
+        // Grid
+        let model = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let selection = gtk::SingleSelection::new(Some(model.clone()));
+        selection.set_autoselect(true);
+        selection.set_can_unselect(false);
+        let grid = gtk::GridView::new(Some(selection.clone()), None::<gtk::ListItemFactory>);
+        grid.add_css_class("yd-grid");
+        grid.set_focusable(false);
+        grid.set_can_focus(false);
+        grid.set_max_columns(1);
+        let scroller = gtk::ScrolledWindow::new();
+        scroller.add_css_class("yd-list");
+        scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
+        scroller.set_child(Some(&grid));
+        scroller.set_focusable(false);
+
+        let empty = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        empty.set_valign(gtk::Align::Center);
+        let empty_icon = icon("notes", 38);
+        empty_icon.add_css_class("yd-empty-icon");
+        let empty_label = gtk::Label::new(None);
+        empty_label.add_css_class("yd-empty-label");
+        empty_label.set_wrap(true);
+        empty_label.set_justify(gtk::Justification::Center);
+        empty.append(&empty_icon);
+        empty.append(&empty_label);
+
+        let stack = gtk::Stack::new();
+        stack.set_vexpand(true);
+        stack.add_named(&scroller, Some("list"));
+        stack.add_named(&empty, Some("empty"));
+        content.append(&stack);
+
+        // Footer
+        let sep = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        sep.add_css_class("yd-sep");
+        content.append(&sep);
+        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let hints = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        hints.set_homogeneous(true);
+        hints.set_hexpand(true);
+        let mut hint_labels = Vec::new();
+        for (key, _) in HINTS {
+            let item = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+            let key_label = gtk::Label::new(Some(key));
+            key_label.add_css_class("yd-key");
+            let text = gtk::Label::new(None);
+            text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            text.add_css_class("yd-hint");
+            item.append(&key_label);
+            item.append(&text);
+            hints.append(&item);
+            hint_labels.push(text);
+        }
+        let error = gtk::Label::new(None);
+        error.add_css_class("yd-error");
+        error.set_visible(false);
+        error.set_hexpand(true);
+        error.set_xalign(0.0);
+        footer.append(&hints);
+        footer.append(&error);
+        content.append(&footer);
+
+        // Item menu, drawn inside the panel surface (as in the original
+        // shell): it behaves the same with layer-shell, X11 and XWayland.
+        let menu_layer = gtk::Fixed::new();
+        menu_layer.set_visible(false);
+        let menu_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        menu_box.add_css_class("yd-menu-box");
+        menu_box.set_size_request(232, -1);
+        menu_layer.put(&menu_box, 0.0, 0.0);
+        root.add_overlay(&menu_layer);
+
+        // Preview page
+        let preview_root = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        preview_root.add_css_class("yd-preview");
+        preview_root.set_visible(false);
+        let preview_header = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        preview_header.set_margin_top(22);
+        preview_header.set_margin_start(22);
+        preview_header.set_margin_end(22);
+        let preview_title = gtk::Label::new(None);
+        preview_title.add_css_class("yd-preview-title");
+        preview_title.set_hexpand(true);
+        preview_title.set_xalign(0.0);
+        let (copy_box, _, copy_label) = chip_content("content_copy");
+        let preview_copy = plain_button(&copy_box, "yd-chip");
+        preview_copy.add_css_class("yd-on");
+        let preview_close = plain_button(&icon("close", 20), "yd-icon");
+        preview_header.append(&preview_title);
+        preview_header.append(&preview_copy);
+        preview_header.append(&preview_close);
+        let preview_body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        preview_body.set_vexpand(true);
+        preview_body.set_margin_start(22);
+        preview_body.set_margin_end(22);
+        preview_body.set_margin_bottom(22);
+        preview_root.append(&preview_header);
+        preview_root.append(&preview_body);
+        root.add_overlay(&preview_root);
+
+        let row_factory = gtk::SignalListItemFactory::new();
+        let square_factory = gtk::SignalListItemFactory::new();
+
+        let panel = Rc::new(Self {
+            root,
+            heading,
+            private: Chip {
+                button: private_button.clone(),
+                image: private_image,
+                label: private_label,
+            },
+            close: close_button,
+            header_state: Cell::new(None),
+            retention_button,
+            clear_button,
+            retention_label,
+            retention_pop,
+            clear_label,
+            clear_pop,
+            settings_pop,
+            settings_button,
+            search,
+            search_clear,
+            tabs,
+            stack,
+            grid,
+            model,
+            selection,
+            row_factory,
+            square_factory,
+            empty_icon,
+            empty_label,
+            hints,
+            hint_labels,
+            error,
+            menu_layer,
+            menu_box,
+            menu_rows: RefCell::new(Vec::new()),
+            menu_index: Cell::new(0),
+            preview: PreviewPage {
+                root: preview_root,
+                title: preview_title,
+                copy_label,
+                body: preview_body,
+                key: RefCell::new(None),
+                qr: Cell::new(false),
+                cancel: RefCell::new(None),
+                close: preview_close.clone(),
+            },
+            tab: Cell::new(0),
+            delete_down: Cell::new(false),
+        });
+        panel.connect(&private_button, &preview_copy, &preview_close);
+        panel
+    }
+
+    fn connect(
+        self: &Rc<Self>,
+        private_button: &gtk::Button,
+        copy: &gtk::Button,
+        close: &gtk::Button,
+    ) {
+        tile::setup_factory(&self.row_factory, Rc::downgrade(self), false);
+        tile::setup_factory(&self.square_factory, Rc::downgrade(self), true);
+
+        let weak = Rc::downgrade(self);
+        private_button.connect_clicked(move |_| {
+            if !app::get().set_private(!config::is_private())
+                && let Some(p) = weak.upgrade()
+            {
+                p.fail();
+            }
+        });
+
+        let weak = Rc::downgrade(self);
+        self.search.connect_changed(move |text| {
+            if let Some(p) = weak.upgrade() {
+                p.search_clear.set_visible(!text.text().is_empty());
+                if p.root.is_mapped() {
+                    p.populate(false);
+                }
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.search_clear.connect_clicked(move |_| {
+            if let Some(p) = weak.upgrade() {
+                p.search.set_text("");
+                p.focus_search();
+            }
+        });
+
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let weak = Rc::downgrade(self);
+            tab.button.connect_clicked(move |_| {
+                if let Some(p) = weak.upgrade() {
+                    p.switch_tab(i);
+                }
+            });
+        }
+
+        let weak = Rc::downgrade(self);
+        copy.connect_clicked(move |_| {
+            if let Some(p) = weak.upgrade() {
+                p.copy_preview();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        close.connect_clicked(move |_| {
+            if let Some(p) = weak.upgrade() {
+                p.close_preview();
+            }
+        });
+
+        for popover in [&self.retention_pop, &self.clear_pop, &self.settings_pop] {
+            let weak = Rc::downgrade(self);
+            popover.connect_closed(move |_| {
+                if let Some(p) = weak.upgrade() {
+                    p.focus_search();
+                }
+            });
+        }
+
+        // A click beside the item menu closes it.
+        let outside = gtk::GestureClick::new();
+        outside.set_button(0);
+        let weak = Rc::downgrade(self);
+        outside.connect_pressed(move |gesture, _, x, y| {
+            let Some(p) = weak.upgrade() else {
+                return;
+            };
+            let inside = p
+                .menu_layer
+                .pick(x, y, gtk::PickFlags::DEFAULT)
+                .is_some_and(|w| w == p.menu_box || w.is_ancestor(&p.menu_box));
+            if !inside {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                p.close_menu();
+            }
+        });
+        self.menu_layer.add_controller(outside);
+    }
+
+    pub fn focus_search(&self) {
+        self.search.grab_focus();
+    }
+
+    /// A header popover (retention, clear, settings) is open.
+    pub fn popover_open(&self) -> bool {
+        [&self.retention_pop, &self.clear_pop, &self.settings_pop]
+            .iter()
+            .any(|p| p.is_visible())
+    }
+
+    pub fn close_popovers(&self) {
+        for p in [&self.retention_pop, &self.clear_pop, &self.settings_pop] {
+            p.popdown();
+        }
+        self.close_menu();
+    }
+
+    fn lang(&self) -> Lang {
+        app::get().lang()
+    }
+
+    /// Show an error in place of the shortcut hints until the next opening.
+    pub fn fail(&self) {
+        self.error.set_text(tr(self.lang(), Msg::ActionFailed));
+        self.error.set_visible(true);
+        self.hints.set_visible(false);
+    }
+
+    fn clear_error(&self) {
+        self.error.set_visible(false);
+        self.hints.set_visible(true);
+    }
+
+    pub(super) fn fit(&self, width: i32, height: i32) {
+        self.root.set_size_request(width, height);
+        let compact = width < 640;
+        let icons_only = width < 500;
+        for label in [
+            &self.private.label,
+            &self.clear_label,
+            &self.retention_label,
+        ] {
+            label.set_visible(!compact);
+        }
+        for tab in &self.tabs {
+            tab.glyph.set_visible(icons_only);
+            tab.name.set_visible(!icons_only);
+            tab.count.set_visible(!compact);
+        }
+        let visible = if width < 350 {
+            2
+        } else if width < 580 {
+            3
+        } else {
+            HINTS.len()
+        };
+        for (index, label) in self.hint_labels.iter().enumerate() {
+            if let Some(item) = label.parent() {
+                item.set_visible(index < visible);
+            }
+        }
+        self.set_columns();
+    }
+
+    pub fn on_show(self: &Rc<Self>) {
+        self.close_popovers();
+        self.close_preview();
+        self.clear_error();
+        let tab = app::get().settings().tab as usize;
+        self.tab.set(tab.min(TABS.len() - 1));
+        self.apply_tab_layout();
+        self.search.set_text("");
+        self.populate(false);
+        self.relabel_static();
+        self.root.remove_css_class("yd-appear");
+        self.root.add_css_class("yd-appear");
+    }
+
+    pub fn on_hide(&self) {
+        self.delete_down.set(false);
+        self.close_popovers();
+        self.close_preview();
+        self.root.remove_css_class("yd-appear");
+        self.search.set_text("");
+        self.model.remove_all();
+        preview::clear_thumbnails();
+    }
+
+    /// Keep selection by identity; clear overlays when their entry is gone.
+    pub fn refresh(&self) {
+        if self.root.is_mapped() {
+            let app = app::get();
+            let store = app.store.borrow();
+            let missing = self
+                .preview
+                .key
+                .borrow()
+                .as_ref()
+                .is_some_and(|k| store.get(k).is_none());
+            if missing {
+                self.close_preview();
+            }
+            if self.menu_open() && self.selected().is_none_or(|e| store.get(&e.key).is_none()) {
+                self.close_menu();
+            }
+            drop(store);
+            self.relabel_static();
+            self.populate(true);
+            let store = app.store.borrow();
+            preview::retain_thumbnails(|key| store.get(key).is_some());
+        }
+    }
+
+    pub fn relabel(&self) {
+        self.relabel_static();
+        self.grid.set_factory(None::<&gtk::ListItemFactory>);
+        self.apply_tab_layout();
+        self.populate(true);
+        if self.preview.key.borrow().is_some() {
+            let msg = if self.preview.qr.get() {
+                Msg::QrCode
+            } else {
+                Msg::Preview
+            };
+            self.preview.title.set_text(tr(self.lang(), msg));
+        }
+    }
+
+    pub fn theme_changed(self: &Rc<Self>) {
+        let key = self.preview.key.borrow().clone();
+        if let Some(key) = key
+            && !self.preview.qr.get()
+            && app::get()
+                .store
+                .borrow()
+                .get(&key)
+                .is_some_and(|e| e.summary.kind == crate::classify::Kind::Code)
+        {
+            self.open_preview(&key, false);
+        }
+    }
+
+    fn relabel_static(&self) {
+        let app = app::get();
+        let lang = app.lang();
+        let settings = app.settings();
+        let private = config::is_private();
+        let state = Some((lang, private, settings.retention));
+        if self.header_state.replace(state) == state {
+            return;
+        }
+        self.heading.set_text(tr(lang, Msg::Title));
+        self.private.image.set_icon_name(Some(if private {
+            "yd-visibility_off-symbolic"
+        } else {
+            "yd-visibility-symbolic"
+        }));
+        self.private.label.set_text(tr(
+            lang,
+            if private {
+                Msg::PrivateOn
+            } else {
+                Msg::PrivateOff
+            },
+        ));
+        if private {
+            self.private.button.add_css_class("yd-on");
+        } else {
+            self.private.button.remove_css_class("yd-on");
+        }
+        let short = RETENTION
+            .iter()
+            .find(|(m, ..)| *m == settings.retention)
+            .map_or(Msg::RetShort0, |r| r.1);
+        self.retention_label.set_text(tr(lang, short));
+        self.clear_label.set_text(tr(lang, Msg::Clear));
+        name_button(&self.private.button, &self.private.label.text());
+        name_button(&self.retention_button, &self.retention_label.text());
+        name_button(&self.clear_button, tr(lang, Msg::Clear));
+        name_button(&self.settings_button, tr(lang, Msg::Settings));
+        name_button(&self.search_clear, tr(lang, Msg::ClearSearch));
+        name_button(&self.close, tr(lang, Msg::HintClose));
+        name_button(&self.preview.close, tr(lang, Msg::HintClose));
+        self.search
+            .set_placeholder_text(Some(tr(lang, Msg::Search)));
+        for (tab, msg) in self.tabs.iter().zip(TABS) {
+            tab.name.set_text(tr(lang, msg));
+            name_button(&tab.button, tr(lang, msg));
+        }
+        for (label, (_, msg)) in self.hint_labels.iter().zip(HINTS) {
+            label.set_text(tr(lang, msg));
+        }
+        self.preview.copy_label.set_text(tr(lang, Msg::MenuCopy));
+        if self.error.is_visible() {
+            self.error.set_text(tr(lang, Msg::ActionFailed));
+        }
+    }
+
+    fn set_columns(&self) {
+        let columns = if self.tab.get() == IMAGES_TAB {
+            ((self.root.width_request() - 44) / 110).clamp(2, 5) as u32
+        } else {
+            1
+        };
+        self.grid.set_max_columns(columns);
+        self.grid.set_min_columns(columns);
+    }
+
+    fn apply_tab_layout(&self) {
+        let tab = self.tab.get();
+        let images = tab == IMAGES_TAB;
+        self.set_columns();
+        let factory = if images {
+            &self.square_factory
+        } else {
+            &self.row_factory
+        };
+        self.grid.set_factory(Some(factory));
+        for (i, t) in self.tabs.iter().enumerate() {
+            if i == tab {
+                t.button.add_css_class("yd-active");
+            } else {
+                t.button.remove_css_class("yd-active");
+            }
+        }
+    }
+
+    fn switch_tab(&self, index: usize) {
+        if self.tab.get() == index % TABS.len() {
+            return;
+        }
+        // Do not bind old rows to the new tab's image factory, or vice versa.
+        self.model.remove_all();
+        self.tab.set(index % TABS.len());
+        app::get().set_tab(self.tab.get() as u32);
+        self.apply_tab_layout();
+        self.populate(false);
+        self.grid.remove_css_class("yd-fade");
+        self.grid.add_css_class("yd-fade");
+        self.focus_search();
+    }
+
+    /// Fill the grid for the current tab and query.
+    fn populate(&self, keep: bool) {
+        let app = app::get();
+        let lang = app.lang();
+        let tab = self.tab.get();
+        let query = self.search.text();
+        let mut items = Vec::new();
+        let counts = app.store.borrow().sections(&query, lang, |section, entry| {
+            if section == tab {
+                items.push(entry.clone());
+            }
+        });
+        for (t, count) in self.tabs.iter().zip(counts) {
+            t.count.set_text(&count.to_string());
+        }
+        let old = self.selection.selected();
+        let selected = if keep { self.selected() } else { None };
+        let pos = selected.as_ref().map_or(0, |entry| {
+            items
+                .iter()
+                .position(|e| e.key == entry.key)
+                .map_or(old, |i| i as u32)
+        });
+        let n = items.len() as u32;
+        self.update_rows(&items);
+        if n == 0 {
+            let (icon_name, msg) = if !query.is_empty() {
+                ("search_off", Msg::EmptySearch)
+            } else if tab == 4 {
+                (TAB_ICONS[tab], Msg::EmptyFavorites)
+            } else if config::is_private() {
+                (TAB_ICONS[tab], Msg::EmptyPrivate)
+            } else {
+                (TAB_ICONS[tab], Msg::EmptyTab)
+            };
+            self.empty_icon
+                .set_icon_name(Some(&format!("yd-{icon_name}-symbolic")));
+            self.empty_label.set_text(tr(lang, msg));
+            self.stack.set_visible_child_name("empty");
+            return;
+        }
+        self.stack.set_visible_child_name("list");
+        let pos = pos.min(n - 1);
+        self.selection.set_selected(pos);
+        if !keep || pos != old {
+            self.grid
+                .scroll_to(pos, gtk::ListScrollFlags::NONE, None::<gtk::ScrollInfo>);
+        }
+    }
+
+    /// Rc snapshots are immutable while visible. Retain matching rows at both
+    /// ends, avoiding GTK rebinding and duplicate thumbnail work on insertion.
+    fn update_rows(&self, items: &[Rc<Entry>]) {
+        let old = self.model.n_items() as usize;
+        let new = items.len();
+        let same = |i: usize, j: usize| {
+            tile::entry_of(self.model.item(i as u32)).is_some_and(|e| Rc::ptr_eq(&e, &items[j]))
+        };
+        let prefix = (0..old.min(new)).take_while(|&i| same(i, i)).count();
+        // At capacity a new capture shifts the surviving rows right and evicts
+        // the tail. Neither end matches, but the middle can stay bound.
+        if old >= new && new > prefix + 1 && (prefix..new - 1).all(|i| same(i, i + 1)) {
+            self.model.splice(
+                (new - 1) as u32,
+                (old - new + 1) as u32,
+                &[] as &[glib::BoxedAnyObject],
+            );
+            self.model.insert(
+                prefix as u32,
+                &glib::BoxedAnyObject::new(items[prefix].clone()),
+            );
+            return;
+        }
+        let suffix = (0..old.min(new) - prefix)
+            .take_while(|&i| same(old - i - 1, new - i - 1))
+            .count();
+        if prefix + suffix == old && old == new {
+            return;
+        }
+        let changed: Vec<_> = items[prefix..new - suffix]
+            .iter()
+            .cloned()
+            .map(glib::BoxedAnyObject::new)
+            .collect();
+        self.model
+            .splice(prefix as u32, (old - prefix - suffix) as u32, &changed);
+    }
+
+    fn selected(&self) -> Option<Rc<Entry>> {
+        tile::entry_of(self.selection.selected_item())
+    }
+
+    pub fn select(&self, position: u32) {
+        self.selection.set_selected(position);
+    }
+
+    fn move_by(&self, delta: i64) {
+        let n = i64::from(self.model.n_items());
+        if n == 0 {
+            return;
+        }
+        let current = i64::from(self.selection.selected()).min(n - 1);
+        let next = current + delta;
+        if next < 0 || next >= n {
+            return;
+        }
+        self.selection.set_selected(next as u32);
+        self.grid.scroll_to(
+            next as u32,
+            gtk::ListScrollFlags::NONE,
+            None::<gtk::ScrollInfo>,
+        );
+    }
+
+    // -------------------------------------------------------- actions
+
+    pub fn copy(&self, key: &str, mode: CopyMode) {
+        if !app::get().copy(key, mode) {
+            self.fail();
+        }
+    }
+
+    pub fn open(&self, key: &str) {
+        if !app::get().open(key) {
+            self.fail();
+        }
+    }
+
+    pub fn delete(&self, key: &str) {
+        if !app::get().delete(key) {
+            self.fail();
+        }
+    }
+
+    pub fn set_pinned(&self, key: &str, pinned: bool) {
+        if !app::get().set_pinned(key, pinned) {
+            self.fail();
+        }
+    }
+
+    /// Item menu for `entry` at (`x`, `y`) in `widget` coordinates, kept
+    /// inside the panel.
+    pub fn show_menu(
+        self: &Rc<Self>,
+        entry: &Entry,
+        widget: &impl IsA<gtk::Widget>,
+        x: f64,
+        y: f64,
+    ) {
+        let point = widget
+            .compute_point(&self.root, &gtk::graphene::Point::new(x as f32, y as f32))
+            .map_or((x, y), |p| (f64::from(p.x()), f64::from(p.y())));
+        let rows = menus::fill_item(self, &self.menu_box, entry);
+        let (_, width, _, _) = self.menu_box.measure(gtk::Orientation::Horizontal, -1);
+        let (_, height, _, _) = self.menu_box.measure(gtk::Orientation::Vertical, width);
+        let max_x = f64::from(self.root.width() - width - 8).max(8.0);
+        let max_y = f64::from(self.root.height() - height - 8).max(8.0);
+        self.menu_layer.move_(
+            &self.menu_box,
+            point.0.clamp(8.0, max_x),
+            point.1.clamp(8.0, max_y),
+        );
+        let weak = Rc::downgrade(self);
+        for (i, row) in rows.iter().enumerate() {
+            let motion = gtk::EventControllerMotion::new();
+            let weak = weak.clone();
+            motion.connect_enter(move |_, _, _| {
+                if let Some(p) = weak.upgrade() {
+                    p.highlight_menu_row(i);
+                }
+            });
+            row.add_controller(motion);
+        }
+        *self.menu_rows.borrow_mut() = rows;
+        self.highlight_menu_row(0);
+        self.menu_layer.set_visible(true);
+    }
+
+    /// Item menu for the selected entry, from the keyboard (Menu, Shift+F10).
+    fn show_menu_for_selected(self: &Rc<Self>) {
+        if let Some(entry) = self.selected() {
+            let x = f64::from(self.stack.width() - 250);
+            self.show_menu(&entry, &self.stack, x, 8.0);
+        }
+    }
+
+    fn menu_open(&self) -> bool {
+        self.menu_layer.is_visible()
+    }
+
+    fn highlight_menu_row(&self, index: usize) {
+        let rows = self.menu_rows.borrow();
+        for (i, row) in rows.iter().enumerate() {
+            if i == index {
+                row.add_css_class("yd-current");
+            } else {
+                row.remove_css_class("yd-current");
+            }
+        }
+        self.menu_index.set(index);
+    }
+
+    pub fn close_menu(&self) {
+        if self.menu_layer.is_visible() {
+            self.menu_layer.set_visible(false);
+            self.menu_rows.borrow_mut().clear();
+            self.focus_search();
+        }
+    }
+
+    // -------------------------------------------------------- preview
+
+    fn preview_open(&self) -> bool {
+        self.preview.root.is_visible()
+    }
+
+    pub fn close_preview(&self) {
+        if let Some(cancel) = self.preview.cancel.take() {
+            cancel.cancel();
+        }
+        self.preview.key.replace(None);
+        self.preview.root.set_visible(false);
+        self.clear_body();
+        self.focus_search();
+    }
+
+    fn copy_preview(&self) {
+        let key = self.preview.key.borrow().clone();
+        if let Some(key) = key {
+            self.copy(&key, CopyMode::Default);
+        }
+    }
+
+    fn clear_body(&self) {
+        while let Some(child) = self.preview.body.first_child() {
+            self.preview.body.remove(&child);
+        }
+    }
+
+    fn set_body(&self, widget: &impl IsA<gtk::Widget>) {
+        self.clear_body();
+        self.preview.body.append(widget);
+    }
+
+    fn message(&self, msg: Msg) {
+        let label = gtk::Label::new(Some(tr(self.lang(), msg)));
+        label.add_css_class("yd-empty-label");
+        label.set_vexpand(true);
+        self.set_body(&label);
+    }
+
+    pub fn open_preview(self: &Rc<Self>, key: &str, qr: bool) {
+        let app = app::get();
+        let Some(entry) = app.store.borrow().get(key).cloned() else {
+            return;
+        };
+        self.close_menu();
+        let cancel = gio::Cancellable::new();
+        if let Some(previous) = self.preview.cancel.replace(Some(cancel.clone())) {
+            previous.cancel();
+        }
+        self.preview.key.replace(Some(key.to_owned()));
+        self.preview.qr.set(qr);
+        self.preview
+            .title
+            .set_text(tr(app.lang(), if qr { Msg::QrCode } else { Msg::Preview }));
+        self.preview.root.set_visible(true);
+        self.clear_body();
+        let entry = (*entry).clone();
+        let dark = app.theme.is_dark();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let body = preview::full(entry, dark, qr, cancel.clone()).await;
+            let Some(p) = weak.upgrade() else {
+                return;
+            };
+            if cancel.is_cancelled() {
+                return;
+            }
+            p.show_body(body);
+        });
+    }
+
+    fn show_body(&self, body: Body) {
+        match body {
+            Body::Nothing if self.preview.qr.get() => self.message(Msg::QrUnavailable),
+            Body::Nothing => self.message(Msg::NoPreview),
+            Body::Text(text) => self.set_body(&text_view(Some(&text), None)),
+            Body::Markup(markup) => self.set_body(&text_view(None, Some(&markup))),
+            Body::Image(texture, caption) => {
+                let column = gtk::Box::new(gtk::Orientation::Vertical, 12);
+                let picture = gtk::Picture::for_paintable(&texture);
+                picture.set_can_shrink(true);
+                picture.set_content_fit(gtk::ContentFit::Contain);
+                picture.set_vexpand(true);
+                if self.preview.qr.get() {
+                    picture.set_halign(gtk::Align::Center);
+                    picture.add_css_class("yd-qr");
+                }
+                column.append(&picture);
+                if let Some(caption) = caption {
+                    let label = gtk::Label::new(Some(&caption));
+                    label.add_css_class("yd-path");
+                    label.set_wrap(true);
+                    label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                    label.set_xalign(0.0);
+                    column.append(&label);
+                }
+                self.set_body(&column);
+            }
+        }
+    }
+
+    fn scroll_preview(&self, key: gdk::Key) {
+        use gdk::Key;
+        let Some(scroller) = self
+            .preview
+            .body
+            .first_child()
+            .and_then(|child| child.downcast::<gtk::ScrolledWindow>().ok())
+        else {
+            return;
+        };
+        let adjustment = scroller.vadjustment();
+        let value = adjustment.value();
+        adjustment.set_value(match key {
+            Key::Down | Key::KP_Down => value + adjustment.step_increment(),
+            Key::Up | Key::KP_Up => value - adjustment.step_increment(),
+            Key::Page_Down | Key::KP_Page_Down => value + adjustment.page_increment(),
+            Key::Page_Up | Key::KP_Page_Up => value - adjustment.page_increment(),
+            Key::Home | Key::KP_Home => adjustment.lower(),
+            Key::End | Key::KP_End => adjustment.upper() - adjustment.page_size(),
+            _ => return,
+        });
+    }
+
+    // -------------------------------------------------------- keys
+
+    pub fn key_pressed(
+        self: &Rc<Self>,
+        key: gdk::Key,
+        state: gdk::ModifierType,
+    ) -> glib::Propagation {
+        use gdk::Key;
+        let enter = matches!(key, Key::Return | Key::KP_Enter | Key::ISO_Enter);
+        let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+        if self.popover_open() {
+            if key == Key::Escape {
+                self.close_popovers();
+                return glib::Propagation::Stop;
+            }
+            return glib::Propagation::Proceed;
+        }
+        if self.menu_open() {
+            let count = self.menu_rows.borrow().len();
+            let index = self.menu_index.get();
+            match key {
+                Key::Escape => self.close_menu(),
+                Key::Down | Key::KP_Down if count > 0 => {
+                    self.highlight_menu_row((index + 1) % count)
+                }
+                Key::Up | Key::KP_Up if count > 0 => {
+                    self.highlight_menu_row((index + count - 1) % count)
+                }
+                _ if enter => {
+                    let row = self.menu_rows.borrow().get(index).cloned();
+                    if let Some(row) = row {
+                        row.emit_clicked();
+                    }
+                }
+                _ => {}
+            }
+            return glib::Propagation::Stop;
+        }
+        if self.preview_open() {
+            if key == Key::Escape || key == Key::space {
+                self.close_preview();
+            } else if enter {
+                self.copy_preview();
+            } else {
+                self.scroll_preview(key);
+            }
+            return glib::Propagation::Stop;
+        }
+        let modifiers = state & gtk::accelerator_get_default_mod_mask();
+        let ctrl = gdk::ModifierType::CONTROL_MASK;
+        if modifiers == ctrl && key == Key::p {
+            self.private.button.emit_clicked();
+            return glib::Propagation::Stop;
+        }
+        if modifiers == ctrl && key == Key::comma {
+            self.settings_button.popup();
+            return glib::Propagation::Stop;
+        }
+        if modifiers == ctrl && key == Key::r {
+            self.retention_button.popup();
+            return glib::Propagation::Stop;
+        }
+        if modifiers == (ctrl | gdk::ModifierType::SHIFT_MASK) && key == Key::BackSpace {
+            self.clear_button.popup();
+            return glib::Propagation::Stop;
+        }
+        if !(modifiers - gdk::ModifierType::SHIFT_MASK).is_empty() {
+            return glib::Propagation::Proceed;
+        }
+        let images = self.tab.get() == IMAGES_TAB;
+        let step = i64::from(self.grid.max_columns());
+        match key {
+            Key::Escape => app::get().hide(),
+            Key::Menu => self.show_menu_for_selected(),
+            Key::F10 if shift => self.show_menu_for_selected(),
+            Key::Tab | Key::KP_Tab if !shift => self.switch_tab(self.tab.get() + 1),
+            Key::Tab | Key::KP_Tab | Key::ISO_Left_Tab => {
+                self.switch_tab(self.tab.get() + TABS.len() - 1)
+            }
+            Key::Down | Key::KP_Down => self.move_by(step),
+            Key::Up | Key::KP_Up => self.move_by(-step),
+            Key::Left | Key::KP_Left if images && self.search.text().is_empty() => self.move_by(-1),
+            Key::Right | Key::KP_Right if images && self.search.text().is_empty() => {
+                self.move_by(1)
+            }
+            _ if enter => {
+                if let Some(entry) = self.selected() {
+                    self.copy(&entry.key, CopyMode::Default);
+                }
+            }
+            Key::Delete | Key::KP_Delete if !shift => {
+                let repeating = self.delete_down.replace(true);
+                if !self.search.text().is_empty() {
+                    return glib::Propagation::Proceed;
+                }
+                if !repeating && let Some(entry) = self.selected() {
+                    self.delete(&entry.key);
+                }
+            }
+            Key::space if !shift && self.search.text().is_empty() => {
+                if let Some(entry) = self.selected() {
+                    self.open_preview(&entry.key, false);
+                }
+            }
+            _ => return glib::Propagation::Proceed,
+        }
+        glib::Propagation::Stop
+    }
+
+    pub fn key_released(&self, key: gdk::Key) {
+        if matches!(key, gdk::Key::Delete | gdk::Key::KP_Delete) {
+            self.delete_down.set(false);
+        }
+    }
+}
+
+// Pango's word fallback repeatedly measures unbreakable tokens in minified code.
+fn text_view(text: Option<&str>, markup: Option<&str>) -> gtk::ScrolledWindow {
+    let view = gtk::TextView::new();
+    view.set_editable(false);
+    view.set_cursor_visible(false);
+    view.set_can_focus(false);
+    view.set_focusable(false);
+    view.set_wrap_mode(if markup.is_some() {
+        gtk::WrapMode::Char
+    } else {
+        gtk::WrapMode::WordChar
+    });
+    let buffer = view.buffer();
+    if let Some(text) = text {
+        buffer.set_text(text);
+    }
+    if let Some(markup) = markup {
+        view.set_monospace(true);
+        let mut start = buffer.start_iter();
+        buffer.insert_markup(&mut start, markup);
+    }
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
+    scroller.set_vexpand(true);
+    scroller.set_child(Some(&view));
+    scroller
+}

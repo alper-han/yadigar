@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Yadigar
+GenericName=Clipboard History
+GenericName[tr]=Pano Geçmişi
+Comment=Private, session-first clipboard history
+Comment[tr]=Oturum boyunca pano geçmişini tut
+Exec=yadigar toggle
+Icon=io.github.alper_han.yadigar
+Terminal=false
+Categories=Utility;GTK;
+Keywords=clipboard;history;paste;
+Keywords[tr]=pano;geçmiş;yapıştır;
+StartupNotify=false

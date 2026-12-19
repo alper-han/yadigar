@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+# Run in the development shell: tests/e2e.sh [path/to/yadigar]
+set -euo pipefail
+# shellcheck source=tests/session.sh
+source "$(dirname "$0")/session.sh"
+isolate wayland "$@"
+
+start_sway
+
+shot() { grim "$E2E_OUT/$1.png"; }
+changed() { grim "$HOME/after.png" && ! cmp -s "$HOME/before.png" "$HOME/after.png"; }
+transition() {
+  grim "$HOME/before.png"
+  "$@"
+  wait_until "$*" changed
+}
+menu() { transition key Shift+F10; }
+color_is() {
+  local red green blue
+  shot "$1"
+  read -r red green blue < <(center_rgb "$1") || return 1
+  case $2 in
+    red) ((red > 200 && green < 50 && blue < 50));;
+    blue) ((blue > 200 && red < 50 && green < 50));;
+    wave) ((red > 150 && blue > 200 && blue > green));;
+  esac
+}
+center_rgb() {
+  ffmpeg -loglevel error -i "$E2E_OUT/$1.png" -vf 'crop=12:12,scale=1:1' -frames:v 1 -pix_fmt rgb24 -f rawvideo - | od -An -tu1
+}
+
+check_cli
+wl-copy existing
+wait_until existing clipboard_is existing
+start_daemon
+status_is 'backend and empty start' "capture=$capture shell=layer private=off retention=0 texts=0 images=0 links=0 files=0 favorites=0"
+idle_sample 'Wayland before first panel'
+wl-copy --primary 'not a clipboard offer'
+wait_until primary clipboard_is 'not a clipboard offer' --primary
+status_is 'PRIMARY is ignored' 'texts=0'
+wl-copy --type 'text/plain;charset=utf-8' '123456ç'
+status_is 'UTF-8 spanning byte seven' 'texts=1'
+check_owner
+show; key Return
+copied 'Unicode clipboard round trip' '123456ç'
+yd clear
+message='zekayı kısınca kota da kısılıyor'
+wl-copy --type text/html "<ol><li><div><p>$message</p></div></li></ol>"
+status_is 'nested chat selection' 'texts=1'
+show; shot chat; cm type kota; key Delete; key Return
+copied 'filtered chat selection copies without a stray bullet' "$message"
+copied 'bare text/plain preserves Turkish characters' "$message" --type text/plain
+yd clear
+
+ffmpeg -loglevel error -f lavfi -i color=c=0xcba6f7:s=64x48 -frames:v 1 "$HOME/sample.png"
+mkdir -p "$HOME/Documents"
+wl-copy 'Example note'; status_is 'plain text' 'texts=1'
+wl-copy --type image/png <"$HOME/sample.png"; status_is 'image' 'images=1'
+wl-copy --type text/html '<p><b>x</b> y</p>'; status_is 'HTML' 'texts=2'
+wl-copy --type text/uri-list "file://$HOME/Documents"; status_is 'folder' 'files=1'
+wl-copy https://example.org/demo
+status_is 'captured kinds' 'texts=2 images=1 links=1 files=1 favorites=0'
+
+yd private on
+wl-copy hidden; wait_until private clipboard_is hidden
+status_is 'private mode records nothing' 'private=on retention=0 texts=2 images=1 links=1 files=1'
+yd private off
+yd toggle; panel_ready
+shot 1-texts
+key Return
+copied 'Enter copies HTML as plain text' 'x y'
+wait_until dismissed hidden
+shot 2-after-copy
+read -r r g b < <(center_rgb 2-after-copy)
+(( r+g+b == 0 )) || fail 'panel still visible after copy'
+pass 'copy closes panel'
+status_is 'own offer is not recorded' 'texts=2 images=1'
+wl-copy 'x y'
+status_is 'same text from another owner is recorded' 'texts=3 images=1'
+show; key Down; menu; key Down; key Down; key Return
+copied 'formatted HTML still available' '<p><b>x</b> y</p>' --type text/html
+
+show; key Tab; yd hide; show
+shot 3-images-remembered
+key Return
+wait_until image bytes_is "$HOME/sample.png" --type image/png
+pass 'image tab and original bytes preserved'
+show; key Tab; key Return
+copied 'Links tab copies the URL' 'https://example.org/demo'
+show; transition key space; shot 4-preview; transition key Escape
+menu; shot 5-item-menu
+key Down; key Down; key Down; transition key Return; shot 6-qr
+transition key Escape; menu; key Down; key Down; key Down; key Down; key Return
+status_is 'item menu stars the link' 'links=1 files=1 favorites=1'
+key Escape
+stop_daemon
+mkdir -p "$HOME/.config/yadigar"
+printf ':root { --yd-accent: #ff0000; }\n' >"$HOME/.config/yadigar/theme.css"
+start_daemon LANGUAGE=tr
+status_is 'only favorites survive quit' 'texts=0 images=0 links=1 files=0 favorites=1'
+wl-copy 'Merhaba dünya'; status_is 'new session captures' 'texts=1'
+show; shot 7-turkish-red-accent
+key Tab
+wl-copy --type x-special/gnome-copied-files "cut
+file://$HOME/Documents"
+status_is 'GNOME file list' 'files=1'
+key Return
+copied 'history never moves files' "copy
+file://$HOME/Documents" --type x-special/gnome-copied-files
+
+ffmpeg -loglevel error -f lavfi -i color=red:size=160x120:rate=2 -t 2 -c:v mpeg4 "$HOME/clip.mp4"
+wl-copy --type text/uri-list "file://$HOME/clip.mp4"
+status_is 'local video' 'files=2'
+show; key space; wait_until video color_is 8-video red
+pass 'FFmpeg renders a video frame from the open descriptor'
+key Escape; yd hide
+ffmpeg -loglevel error -f lavfi -i sine=frequency=440:duration=1 "$HOME/audio.wav"
+wl-copy --type text/uri-list "file://$HOME/audio.wav"
+status_is 'local audio' 'files=3'
+show; key space; wait_until audio color_is 9-audio wave
+pass 'FFmpeg renders the synthetic audio waveform'
+yd clear
+status_is 'clear preserves favorites' 'texts=0 images=0 links=1 files=0 favorites=1'
+key Escape; wait_until dismissed hidden; shot 10-after-clear
+read -r r g b < <(center_rgb 10-after-clear)
+(( r+g+b == 0 )) || fail 'stale preview left open after clear'
+pass 'clearing closes a removed preview'
+
+printf '[yadigar]\ntheme=light\nretention=15\nlanguage=en\n' >"$HOME/.config/yadigar/config.ini"
+rm "$HOME/.config/yadigar/theme.css"
+show; status_is 'reload config' 'retention=15'
+key Tab; shot 11-light-favorites
+key Tab; yd hide
+seq 1 200 | wl-copy --type text/plain
+status_is 'multiline text' 'texts=1'
+show; transition key space; shot 12-preview-start
+transition key End; shot 13-preview-end
+if cmp -s "$E2E_OUT/12-preview-start.png" "$E2E_OUT/13-preview-end.png"; then fail 'preview did not scroll'; fi
+pass 'keyboard scrolls long previews'
+transition key Escape; menu; yd clear; status_is cleared texts=0; key Escape; wait_until dismissed hidden; shot 14-after-clear
+read -r r g b < <(center_rgb 14-after-clear)
+(( r+g+b == 0 )) || fail 'stale menu left open after clear'
+pass 'clearing closes a removed menu'
+idle_sample 'Wayland hidden after previews and clear'
+
+# On a narrow output the image grid must wrap, and Down must match its actual columns.
+sockets=("$XDG_RUNTIME_DIR"/sway-ipc.*.sock)
+[[ -S ${sockets[0]} ]] || fail 'missing isolated Sway IPC socket'
+swaymsg -s "${sockets[0]}" -q output '*' resolution 360x520
+wl-copy --type image/png <"$HOME/sample.png"; status_is 'compact grid first image' 'images=1'
+for i in 2 3; do
+  ffmpeg -loglevel error -f lavfi -i "color=c=blue:s=$((64*i))x48" -frames:v 1 "$HOME/$i.png"
+  wl-copy --type image/png <"$HOME/$i.png"
+  status_is "compact grid image $i" "images=$i"
+done
+show; transition key Tab; transition key Down; shot 15-compact
+key Return
+wait_until compact bytes_is "$HOME/sample.png" --type image/png
+pass 'compact grid navigation matches visible rows'
+stop_daemon
+
+# Reload an original image larger than the in-memory summary, then unstar it.
+start_daemon
+status_is 'saved link restored' 'links=1 files=0 favorites=1'
+ffmpeg -loglevel error -f lavfi -i color=c=blue:s=800x600 -frames:v 1 "$HOME/large.bmp"
+wl-copy --type image/bmp <"$HOME/large.bmp"
+status_is 'large image captured' 'images=1'
+show; menu; key Down; key Down; key Return
+status_is 'large image pinned' 'favorites=2'
+stop_daemon
+start_daemon
+status_is 'large favorite indexed' 'images=1 links=1 files=0 favorites=2'
+show; key space; wait_until deferred color_is 16-deferred blue
+key Return
+wait_until reload bytes_is "$HOME/large.bmp" --type image/bmp
+show; menu; key Down; key Down; key Return
+status_is 'unstar keeps session image' 'images=1 links=1 files=0 favorites=1'
+key Return
+wait_until unstar bytes_is "$HOME/large.bmp" --type image/bmp
+stop_daemon
+printf '[yadigar]\nfavorites=session\n' >"$HOME/.config/yadigar/config.ini"
+start_daemon
+status_is 'session policy skips disk favorites' 'texts=0 images=0 links=0 files=0 favorites=0'
+stop_daemon
+rm "$HOME/.config/yadigar/config.ini"
+start_daemon
+status_is 'disk favorite still intact' 'links=1 files=0 favorites=1'
+stop_daemon
+printf 'passed=%d failed=0\n' "$passed"

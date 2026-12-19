@@ -1,0 +1,4 @@
+The icons in scalable/actions/ are Material Symbols (Rounded style) by Google,
+https://github.com/google/material-design-icons, renamed to yd-<name>-symbolic.svg
+(yd-star-filled-symbolic.svg is star_fill1). They are licensed under the
+Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0

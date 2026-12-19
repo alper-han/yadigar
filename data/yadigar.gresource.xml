@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/io/github/alper_han/yadigar">
+    <file>icons/scalable/actions/yd-alternate_email-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-check-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-close-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-code-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-content_copy-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-content_paste-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-delete-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-delete_sweep-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-draft-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-folder-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-folder_open-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-graphic_eq-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-html-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-image-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-link-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-more_horiz-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-movie-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-notes-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-open_in_new-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-palette-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-qr_code-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-search-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-search_off-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-settings-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-star-filled-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-star-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-timer-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-visibility-symbolic.svg</file>
+    <file>icons/scalable/actions/yd-visibility_off-symbolic.svg</file>
+  </gresource>
+</gresources>

@@ -1,0 +1,427 @@
+//! Primary-instance state, commands and history operations.
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use gtk::{gdk, gio, glib};
+
+use crate::actions::{self, CopyMode};
+use crate::backend::Backend;
+use crate::capture;
+use crate::config::{self, Settings, ThemeMode};
+use crate::i18n::{self, Lang};
+use crate::store::{Content, Entry, Store};
+use crate::theme::Theme;
+use crate::ui::Ui;
+
+pub struct App {
+    pub gtk: gtk::Application,
+    pub backend: Backend,
+    pub store: RefCell<Store>,
+    settings: RefCell<Settings>,
+    lang: Cell<Lang>,
+    fingerprint: Cell<config::Fingerprint>,
+    prune_timer: RefCell<Option<glib::SourceId>>,
+    pending: RefCell<Option<gio::Cancellable>>,
+    pub theme: Rc<Theme>,
+    ui: RefCell<Option<Rc<Ui>>>,
+    _hold: gio::ApplicationHoldGuard,
+}
+
+thread_local! {
+    static APP: OnceCell<Rc<App>> = const { OnceCell::new() };
+}
+
+pub fn get() -> Rc<App> {
+    try_get().expect("yadigar app started")
+}
+
+fn try_get() -> Option<Rc<App>> {
+    APP.with(|a| a.get().cloned())
+}
+
+pub fn startup(gtk_app: &gtk::Application, backend: Backend) {
+    // Do this before reading any clipboard data, including saved favorites.
+    if let Err(e) =
+        rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
+    {
+        eprintln!("yadigar: could not disable core dumps: {e}");
+    }
+    gio::resources_register_include!("yadigar.gresource").expect("bundled resources");
+    let display = gdk::Display::default().expect("display");
+    gtk::IconTheme::for_display(&display).add_resource_path("/io/github/alper_han/yadigar/icons");
+
+    let settings = config::load();
+    let theme = Theme::new(&display);
+    theme.apply(&settings);
+    theme.set_on_change(|| {
+        if let Some(app) = try_get()
+            && let Some(ui) = app.ui.borrow().as_ref()
+        {
+            ui.theme_changed();
+        }
+    });
+    let app = Rc::new(App {
+        gtk: gtk_app.clone(),
+        backend,
+        store: RefCell::new(Store::load(config::data_dir(), settings.session_only)),
+        pending: RefCell::default(),
+        lang: Cell::new(language(&settings)),
+        fingerprint: Cell::new(config::fingerprint(&settings)),
+        settings: RefCell::new(settings),
+        theme,
+        ui: RefCell::new(None),
+        _hold: gtk_app.hold(),
+        prune_timer: RefCell::default(),
+    });
+    APP.with(|a| {
+        let _ = a.set(app.clone());
+    });
+
+    match backend {
+        Backend::Wayland(proto) => capture::wayland::start(proto),
+        Backend::X11 | Backend::FocusOnly => capture::gdk::start(&display, backend),
+    }
+}
+
+fn language(settings: &Settings) -> Lang {
+    i18n::detect(settings.language, &glib::language_names())
+}
+
+/// New item from a monitor (main thread).
+pub fn on_captured(entry: Entry) {
+    let Some(app) = try_get() else {
+        return;
+    };
+    app.cancel_pending();
+    app.store.borrow_mut().ingest(entry);
+    app.prune();
+    app.refresh();
+}
+
+impl App {
+    pub fn lang(&self) -> Lang {
+        self.lang.get()
+    }
+
+    pub fn star_label(&self) -> i18n::Msg {
+        if self.settings.borrow().session_only {
+            i18n::Msg::StarSession
+        } else {
+            i18n::Msg::StarDisk
+        }
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings.borrow().clone()
+    }
+
+    fn prune(&self) -> bool {
+        let retention = self.settings.borrow().retention;
+        let mut timer = self.prune_timer.borrow_mut();
+        let mut store = self.store.borrow_mut();
+        let changed = retention != 0 && store.prune(capture::now_ms(), retention);
+        if retention == 0 || !store.has_session_items() {
+            if let Some(source) = timer.take() {
+                source.remove();
+            }
+        } else if timer.is_none() {
+            // Keep a bounded delay after suspend or a wall-clock change.
+            *timer = Some(glib::timeout_add_seconds_local(30, || {
+                let app = get();
+                if app.prune() {
+                    app.refresh();
+                }
+                glib::ControlFlow::Continue
+            }));
+        }
+        changed
+    }
+
+    /// Redraw the panel if it exists.
+    pub fn refresh(&self) {
+        if let Some(ui) = self.ui.borrow().as_ref() {
+            ui.refresh();
+        }
+    }
+
+    fn ui(&self) -> Rc<Ui> {
+        self.ui
+            .borrow_mut()
+            .get_or_insert_with(|| Ui::new(&self.gtk, self.backend))
+            .clone()
+    }
+
+    fn visible(&self) -> bool {
+        self.ui.borrow().as_ref().is_some_and(|ui| ui.is_visible())
+    }
+
+    /// Re-read config/state/theme files if any changed.
+    fn reload_if_changed(&self) {
+        let fresh = config::fingerprint(&self.settings.borrow());
+        if fresh == self.fingerprint.get() {
+            return;
+        }
+        let settings = config::load();
+        self.store
+            .borrow_mut()
+            .set_session_only(settings.session_only);
+        self.fingerprint.set(config::fingerprint(&settings));
+        self.lang.set(language(&settings));
+        self.theme.apply(&settings);
+        *self.settings.borrow_mut() = settings;
+    }
+
+    pub fn show(&self) {
+        self.reload_if_changed();
+        self.prune();
+        let ui = self.ui();
+        ui.show();
+    }
+
+    pub fn hide(&self) {
+        if let Some(ui) = self.ui.borrow().as_ref() {
+            ui.hide();
+        }
+    }
+
+    pub fn toggle(&self) {
+        if self.visible() {
+            self.hide();
+        } else {
+            self.show();
+        }
+    }
+
+    fn update_setting(&self, key: &str, value: &str, apply: impl FnOnce(&mut Settings)) {
+        apply(&mut self.settings.borrow_mut());
+        self.save_setting(key, value);
+    }
+
+    fn save_setting(&self, key: &str, value: &str) -> bool {
+        if let Err(e) = config::save_state(key, value) {
+            eprintln!("yadigar: could not save {key}: {e}");
+            if let Some(ui) = self.ui.borrow().as_ref() {
+                ui.fail();
+            }
+            return false;
+        }
+        // Saving a tab must not acknowledge a pending external config/theme update.
+        let mut previous = self.fingerprint.get();
+        previous[1] = config::state_fingerprint();
+        self.fingerprint.set(previous);
+        true
+    }
+
+    pub fn set_tab(&self, tab: u32) {
+        if self.settings.borrow().tab != tab {
+            self.update_setting("tab", &tab.to_string(), |s| s.tab = tab);
+        }
+    }
+
+    pub fn set_retention(&self, minutes: u32) {
+        self.update_setting("retention", &minutes.to_string(), |s| s.retention = minutes);
+        self.prune();
+        self.refresh();
+    }
+
+    pub fn set_language(&self, code: &'static str) {
+        self.update_setting("language", code, |s| s.language = code);
+        self.lang.set(language(&self.settings()));
+        if let Some(ui) = self.ui.borrow().as_ref() {
+            ui.relabel();
+        }
+    }
+
+    pub fn set_theme(&self, mode: ThemeMode) {
+        self.update_setting("theme", mode.key(), |s| s.theme = mode);
+        self.theme.apply(&self.settings());
+    }
+
+    pub fn set_session_only(&self, on: bool) {
+        if self.settings.borrow().force_session || self.settings.borrow().session_only == on {
+            return;
+        }
+        let mode = if on { "session" } else { "disk" };
+        if !self.save_setting("favorites", mode) {
+            return;
+        }
+        self.cancel_pending();
+        self.settings.borrow_mut().session_only = on;
+        self.store.borrow_mut().set_session_only(on);
+        self.prune();
+        self.refresh();
+    }
+
+    pub fn set_private(&self, on: bool) -> bool {
+        self.cancel_pending();
+        let ok = config::set_private(on).is_ok();
+        capture::invalidate();
+        self.refresh();
+        ok
+    }
+
+    pub fn clear(&self) {
+        self.cancel_pending();
+        capture::invalidate();
+        self.store.borrow_mut().clear_unpinned();
+        self.prune();
+        self.refresh();
+    }
+
+    pub fn cancel_pending(&self) {
+        if let Some(cancel) = self.pending.take() {
+            cancel.cancel();
+        }
+    }
+
+    /// Resident items stay synchronous. A late read must never overwrite a
+    /// newer clipboard, or launch a handler after the user dismissed the panel.
+    fn with_content(
+        self: &Rc<Self>,
+        key: &str,
+        action: impl FnOnce(&App, &Entry, Content) -> bool + 'static,
+    ) -> bool {
+        let Some(entry) = self.store.borrow().get(key).cloned() else {
+            return false;
+        };
+        self.cancel_pending();
+        if let Some(content) = entry.resident() {
+            return action(self, &entry, content.clone());
+        }
+        let cancel = gio::Cancellable::new();
+        self.pending.replace(Some(cancel.clone()));
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let work = (*entry).clone();
+            let worker = cancel.clone();
+            let result = gio::spawn_blocking(move || {
+                if worker.is_cancelled() {
+                    None
+                } else {
+                    work.content().ok()
+                }
+            })
+            .await;
+            if cancel.is_cancelled() {
+                return;
+            }
+            app.pending.take();
+            if !app.visible()
+                || !app
+                    .store
+                    .borrow()
+                    .get(&entry.key)
+                    .is_some_and(|e| Rc::ptr_eq(e, &entry))
+            {
+                return;
+            }
+            if !result
+                .ok()
+                .flatten()
+                .is_some_and(|content| action(&app, &entry, content))
+            {
+                app.ui().fail();
+            }
+        });
+        true
+    }
+
+    pub fn copy(self: &Rc<Self>, key: &str, mode: CopyMode) -> bool {
+        self.with_content(key, move |app, entry, content| {
+            if !actions::copy(entry, &content, mode) {
+                return false;
+            }
+            app.store.borrow_mut().touch(&entry.key, capture::now_ms());
+            app.hide();
+            true
+        })
+    }
+
+    pub fn open(self: &Rc<Self>, key: &str) -> bool {
+        self.with_content(key, |app, entry, content| {
+            let opened = actions::open(entry, &content);
+            if opened {
+                app.hide();
+            }
+            opened
+        })
+    }
+
+    pub fn delete(&self, key: &str) -> bool {
+        let ok = self.store.borrow_mut().delete(key).is_ok();
+        self.prune();
+        self.refresh();
+        ok
+    }
+
+    pub fn set_pinned(self: &Rc<Self>, key: &str, pinned: bool) -> bool {
+        if !pinned {
+            return self.with_content(key, |app, entry, content| {
+                let ok = app.store.borrow_mut().unpin(&entry.key, content).is_ok();
+                app.prune();
+                app.refresh();
+                ok
+            });
+        }
+        let ok = self.store.borrow_mut().pin(key).is_ok();
+        self.prune();
+        self.refresh();
+        ok
+    }
+
+    pub fn status(&self) -> String {
+        let counts = self.store.borrow().counts();
+        let capture = if capture::wayland::failed() {
+            "unavailable"
+        } else {
+            self.backend.capture_name()
+        };
+        let shell = if crate::ui::uses_layer_shell(self.backend) {
+            "layer"
+        } else {
+            "window"
+        };
+        format!(
+            "capture={} shell={shell} private={} retention={} texts={} images={} links={} files={} favorites={}",
+            capture,
+            if config::is_private() { "on" } else { "off" },
+            self.settings.borrow().retention,
+            counts[0],
+            counts[1],
+            counts[2],
+            counts[3],
+            counts[4],
+        )
+    }
+}
+
+/// Run one command line in the primary instance.
+pub fn command(command: crate::Command, line: &gio::ApplicationCommandLine) -> glib::ExitCode {
+    use crate::Command;
+    let app = get();
+    match command {
+        Command::Toggle => app.toggle(),
+        Command::Show => app.show(),
+        Command::Hide => app.hide(),
+        Command::Daemon if line.is_remote() => {
+            line.printerr_literal("yadigar: another instance won the startup race\n");
+            return glib::ExitCode::from(3);
+        }
+        Command::Daemon => {}
+        Command::Private(state) => {
+            if !app.set_private(state.unwrap_or_else(|| !config::is_private())) {
+                line.printerr_literal("yadigar: could not change private mode\n");
+                return glib::ExitCode::FAILURE;
+            }
+        }
+        Command::Clear => app.clear(),
+        Command::Status => line.print_literal(&format!("{}\n", app.status())),
+        Command::Quit => {
+            app.hide();
+            app.gtk.quit();
+        }
+    }
+    glib::ExitCode::SUCCESS
+}

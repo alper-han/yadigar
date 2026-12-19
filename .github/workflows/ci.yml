@@ -1,0 +1,86 @@
+name: CI
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**/*.md", "docs/**"]
+  pull_request:
+    branches: [main]
+    paths-ignore: ["**/*.md", "docs/**"]
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_BUILD_JOBS: "2"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+jobs:
+  toolchain:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    outputs:
+      stable: ${{ steps.rust.outputs.stable }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: rust
+        run: jq -er '"stable=" + .stable' packaging/inputs.lock >> "$GITHUB_OUTPUT"
+  check:
+    needs: toolchain
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - { job: quality, arch: x86_64, runner: ubuntu-26.04 }
+          - { job: native, arch: x86_64, runner: ubuntu-26.04 }
+          - { job: native, arch: aarch64, runner: ubuntu-26.04-arm }
+          - { job: msrv, arch: x86_64, runner: ubuntu-26.04 }
+    name: ${{ matrix.job }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    env:
+      ARCH: ${{ matrix.arch }}
+      TOOLCHAIN: ${{ matrix.job == 'msrv' && '1.95.0' || needs.toolchain.outputs.stable }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup
+        run: scripts/ci.sh setup
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug/deps
+            target/debug/build
+            target/debug/.fingerprint
+          key: main-${{ runner.arch }}-${{ matrix.job }}-debug-${{ steps.setup.outputs.key }}
+      - run: scripts/ci.sh "$JOB"
+        env:
+          JOB: ${{ matrix.job }}
+      - if: failure() && matrix.job == 'native'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screens-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/screens
+          retention-days: 7
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: cargo clean --package yadigar
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug/deps
+            target/debug/build
+            target/debug/.fingerprint
+          key: ${{ steps.cache.outputs.cache-primary-key }}

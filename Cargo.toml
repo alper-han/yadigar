@@ -1,0 +1,28 @@
+[package]
+name = "yadigar"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+description = "Private, session-first clipboard history for Wayland and X11"
+repository = "https://github.com/alper-han/yadigar"
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.11", features = ["v4_16"] }
+gtk4-layer-shell = "0.9"
+gio = { version = "0.22", features = ["v2_80"] }
+memchr = "2"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+rustix = { version = "1", features = ["event", "fs", "process"] }
+qrcodegen = "1.8"
+sha2 = { version = "0.11", default-features = false }
+
+[build-dependencies]
+glib-build-tools = "0.22"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true

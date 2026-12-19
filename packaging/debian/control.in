@@ -1,0 +1,10 @@
+Package: yadigar
+Version: @VERSION@-1
+Architecture: @ARCH@
+Maintainer: Yadigar maintainers <alper-han@users.noreply.github.com>
+Section: utils
+Priority: optional
+Depends: bash, libgtk-4-1 (>= 4.18), libgtk4-layer-shell0 (>= 1.0), libglib2.0-0t64 (>= 2.80), librsvg2-common, webp-pixbuf-loader, hicolor-icon-theme, shared-mime-info, @SHLIBS@
+Suggests: ffmpeg
+Homepage: https://github.com/alper-han/yadigar
+Description: Private, session-first clipboard history for Wayland and X11
