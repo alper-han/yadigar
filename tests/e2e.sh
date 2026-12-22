@@ -145,6 +145,14 @@ transition key Escape; menu; yd clear; status_is cleared texts=0; key Escape; wa
 nothing_shown 14-after-clear 'stale menu left open after clear'
 pass 'clearing closes a removed menu'
 idle_sample 'Wayland hidden after previews and clear'
+buffers_released() { grep -Eq '^RssShmem:[[:space:]]+0 kB' "/proc/$daemon_pid/status"; }
+wait_until 'screen buffers' buffers_released
+pass 'a closed panel releases its screen buffers'
+wl-copy 'opened again'; status_is 'recording without a surface' 'texts=1'
+show; key Return
+copied 'panel works after its buffers were released' 'opened again'
+wait_until dismissed hidden
+yd clear; status_is cleared texts=0
 
 # On a narrow output the image grid must wrap, and Down must match its actual columns.
 sockets=("$XDG_RUNTIME_DIR"/sway-ipc.*.sock)

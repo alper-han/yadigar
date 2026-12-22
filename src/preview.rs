@@ -21,8 +21,8 @@ use crate::config;
 use crate::highlight;
 use crate::store::Entry;
 
-const THUMB_SHORT: i32 = 448;
-const THUMB_LONG: i32 = 896;
+/// The widest image cell, in logical pixels.
+const THUMB_SHORT: i32 = 160;
 const FULL_BOX: (i32, i32) = (1000, 800);
 const MAX_PIXELS: i64 = 50_000_000;
 const MAX_PICTURE_FILE: usize = 100 * 1024 * 1024;
@@ -56,9 +56,12 @@ impl Raw {
     }
 }
 
-fn thumb_fit(w: i32, h: i32) -> (i32, i32) {
-    let scale = (f64::from(THUMB_SHORT) / f64::from(w.min(h)))
-        .min(f64::from(THUMB_LONG) / f64::from(w.max(h)))
+/// Cover an image cell of the grid at `monitor` scale. The long side allows
+/// screenshots of two monitors or of a long page, but stays bounded.
+fn thumb_fit(w: i32, h: i32, monitor: i32) -> (i32, i32) {
+    let short = f64::from(THUMB_SHORT * monitor.clamp(1, 4));
+    let scale = (short / f64::from(w.min(h)))
+        .min(4.0 * short / f64::from(w.max(h)))
         .min(1.0);
     scaled(w, h, scale)
 }
@@ -78,7 +81,7 @@ fn scaled(w: i32, h: i32, s: f64) -> (i32, i32) {
 }
 
 /// Decode an untrusted image, scaled while loading; images over 50 MP are refused.
-fn decode(data: &[u8], fit: fn(i32, i32) -> (i32, i32)) -> Option<Raw> {
+fn decode(data: &[u8], fit: impl Fn(i32, i32) -> (i32, i32) + Copy + 'static) -> Option<Raw> {
     // The incremental PNG loader can return a partially filled pixbuf and
     // successful close even in the middle of IDAT. A complete PNG ends in IEND.
     if data.starts_with(b"\x89PNG\r\n\x1a\n") && !data.ends_with(b"\0\0\0\0IEND\xaeB`\x82") {
@@ -129,6 +132,7 @@ fn decode(data: &[u8], fit: fn(i32, i32) -> (i32, i32)) -> Option<Raw> {
 
 struct Job {
     entry: Entry,
+    scale: i32,
     alive: Box<dyn Fn() -> bool>,
     done: Box<dyn FnOnce(&gdk::Texture)>,
 }
@@ -143,6 +147,18 @@ struct Thumbs {
 
 thread_local! {
     static THUMBS: RefCell<Thumbs> = RefCell::default();
+}
+
+/// The highest scale of any monitor. The panel asks for thumbnails before it
+/// is mapped, when its own scale is not known yet.
+fn monitor_scale() -> i32 {
+    let monitors = gdk::Display::default().map(|display| display.monitors());
+    monitors
+        .iter()
+        .flat_map(|list| list.iter::<gdk::Monitor>())
+        .filter_map(|monitor| Some(monitor.ok()?.scale_factor()))
+        .max()
+        .unwrap_or(1)
 }
 
 /// Thumbnail of an image item; one decode at a time, newest 64 cached.
@@ -169,6 +185,7 @@ pub fn thumbnail(
         t.queue.retain(|job| (job.alive)());
         t.queue.push_back(Job {
             entry: entry.clone(),
+            scale: monitor_scale(),
             alive: Box::new(alive),
             done: Box::new(done),
         })
@@ -195,7 +212,8 @@ fn pump() {
     glib::spawn_future_local(async move {
         let key = job.entry.key.clone();
         let entry = job.entry;
-        let raw = gio::spawn_blocking(move || decode(&entry.content().ok()?.data, thumb_fit))
+        let fit = move |w, h| thumb_fit(w, h, job.scale);
+        let raw = gio::spawn_blocking(move || decode(&entry.content().ok()?.data, fit))
             .await
             .ok()
             .flatten();
@@ -594,9 +612,12 @@ mod tests {
 
     #[test]
     fn fits_and_text_sniffing() {
-        assert_eq!(thumb_fit(4000, 1000), (896, 224));
-        assert_eq!(thumb_fit(1, 50_000_000), (1, 896));
-        assert_eq!(thumb_fit(300, 200), (300, 200));
+        assert_eq!(thumb_fit(3840, 1080, 1), (569, 160));
+        assert_eq!(thumb_fit(1280, 5000, 1), (160, 625));
+        assert_eq!(thumb_fit(1920, 1080, 1), (284, 160));
+        assert_eq!(thumb_fit(1920, 1080, 2), (569, 320));
+        assert_eq!(thumb_fit(1, 50_000_000, 2), (1, 1280));
+        assert_eq!(thumb_fit(300, 200, 2), (300, 200));
         assert_eq!(full_fit(2000, 800), (1000, 400));
         assert_eq!(full_fit(10, 10), (10, 10));
         assert!(text_like(b"#EXTM3U\nfile.mp3"));
@@ -622,8 +643,8 @@ mod tests {
             gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, true, 8, 1200, 60).unwrap();
         pixbuf.fill(0x778899ff);
         let png = pixbuf.save_to_bufferv("png", &[]).unwrap();
-        let raw = decode(&png, thumb_fit).unwrap();
-        assert_eq!((raw.width, raw.height), (896, 45));
+        let raw = decode(&png, |w, h| thumb_fit(w, h, 1)).unwrap();
+        assert_eq!((raw.width, raw.height), (640, 32));
         assert!(decode(&png[..png.len() / 2], full_fit).is_none());
         assert!(decode(b"<svg width='1' height='1'/>", full_fit).is_none());
         assert_eq!(cut_text("a\r\nb\rc".into()), "a\nb\nc");

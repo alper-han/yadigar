@@ -107,6 +107,20 @@ yd clear
 status_is 'clear while hidden' 'texts=0 images=0 links=0 files=0 favorites=0'
 idle_sample 'X11 hidden after clear'
 
+# Closing under a hovered button leaves a tooltip timer behind, and a panel that
+# stays closed loses its window. Neither may upset GTK or the next opening.
+for delay in 1 6; do
+  show
+  cm move abs "$((win_x+628))" "$((win_y+38))"
+  yd hide; sleep "$delay"
+done
+printf 'opened again' | xclip -selection clipboard
+status_is 'recording without a window' 'texts=1'
+show; key Return
+copied 'panel works after its window was released' 'opened again'
+wait_until dismissed hidden
+yd clear; status_is cleared texts=0
+
 # A long unbroken paragraph used to block the GTK command receiver for seconds.
 head -c 65536 /dev/zero | tr '\0' x >"$HOME/long"
 xclip -selection clipboard -target UTF8_STRING <"$HOME/long"

@@ -5,10 +5,11 @@ mod menus;
 mod panel;
 mod tile;
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gtk::glib;
 use gtk::prelude::*;
+use gtk::{gdk, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::app;
@@ -16,6 +17,7 @@ use crate::backend::Backend;
 use panel::Panel;
 
 pub const PANEL_SIZE: (i32, i32) = (704, 632);
+const RELEASE_SECONDS: u32 = 5;
 
 pub fn uses_layer_shell(backend: Backend) -> bool {
     matches!(backend, Backend::Wayland(_)) && gtk4_layer_shell::is_supported()
@@ -32,6 +34,10 @@ fn name_button(button: &impl IsA<gtk::Widget>, text: &str) {
     button
         .as_ref()
         .update_property(&[gtk::accessible::Property::Label(text)]);
+}
+
+fn monitor_of(window: &gtk::ApplicationWindow) -> Option<gdk::Monitor> {
+    WidgetExt::display(window).monitor_at_surface(&window.surface()?)
 }
 
 pub struct Ui {
@@ -89,14 +95,24 @@ impl Ui {
                 }
             });
         }
-        // Apply the same monitor bounds to X11 windows and Wayland overlays.
+        // A hidden surface keeps screen-sized buffers. Release them when the
+        // panel stays closed: creating them again takes a few milliseconds, and
+        // GTK may still use the surface for a pending tooltip.
+        let release = Rc::new(Cell::new(None::<glib::SourceId>));
+        let last_monitor = Rc::new(RefCell::new(None::<gdk::Monitor>));
+
+        let (timer, last) = (release.clone(), last_monitor.clone());
         let weak = Rc::downgrade(&panel);
         window.connect_map(move |window| {
+            if let Some(timer) = timer.take() {
+                timer.remove();
+            }
             let Some(panel) = weak.upgrade() else { return };
+            // Apply the same monitor bounds to X11 windows and Wayland overlays. A
+            // new X11 window has no place yet: assume the monitor of the last one.
             let (mut w, mut h) = PANEL_SIZE;
-            if let Some(surface) = window.surface()
-                && let Some(monitor) = WidgetExt::display(window).monitor_at_surface(&surface)
-            {
+            let known = last.take().filter(|monitor| monitor.is_valid());
+            if let Some(monitor) = known.or_else(|| monitor_of(window)) {
                 let geometry = monitor.geometry();
                 w = (geometry.width() - 32).clamp(320, w);
                 h = (geometry.height() - 32).clamp(320, h);
@@ -109,10 +125,22 @@ impl Ui {
 
         // Also run cleanup for native window-manager close requests.
         let weak = Rc::downgrade(&panel);
-        window.connect_hide(move |_| {
+        window.connect_hide(move |window| {
             app::get().cancel_pending();
             if let Some(panel) = weak.upgrade() {
                 panel.on_hide();
+            }
+            let (window, fired) = (window.downgrade(), release.clone());
+            let last = last_monitor.clone();
+            let timer = glib::timeout_add_seconds_local_once(RELEASE_SECONDS, move || {
+                fired.set(None);
+                if let Some(window) = window.upgrade() {
+                    last.replace(monitor_of(&window));
+                    WidgetExt::unrealize(&window);
+                }
+            });
+            if let Some(previous) = release.replace(Some(timer)) {
+                previous.remove();
             }
         });
 
