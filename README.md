@@ -100,6 +100,7 @@ If you use the AppImage, replace `yadigar` in these commands with the full path 
 | Select an item | **Arrow keys** |
 | Preview an item | **Space** with an empty search |
 | Copy and close | **Enter** |
+| Copy one of the first nine items | **Ctrl+1** to **Ctrl+9**; hold **Ctrl** to see the numbers |
 | Delete an item | **Delete** with an empty search |
 | Undo a deletion | **Ctrl+Z** within 10 seconds, before closing the panel |
 | Pause or resume recording | **Ctrl+P** |

@@ -247,6 +247,29 @@ button.yd-float.yd-on {
   opacity: 1;
 }
 
+.yd-number {
+  background-color: var(--yd-surface-high);
+  border-radius: 12px;
+  color: var(--yd-accent);
+  font-size: 16px;
+  font-weight: 600;
+  min-height: 28px;
+  min-width: 28px;
+  opacity: 0;
+  transition: opacity 80ms;
+}
+
+/* The badge rounds the corners. */
+.yd-badge .yd-number {
+  border-radius: 0;
+}
+
+/* Not for a quick Ctrl+P. */
+gridview.yd-numbered .yd-number {
+  opacity: 1;
+  transition: opacity 80ms 150ms;
+}
+
 button.yd-icon.yd-star.yd-float.yd-on {
   background-color: color-mix(in srgb, var(--yd-bg) 90%, transparent);
 }

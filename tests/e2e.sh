@@ -170,8 +170,20 @@ wait_until compact bytes_is "$HOME/sample.png" --type image/png
 pass 'compact grid navigation matches visible rows'
 wait_until dismissed hidden
 
-# Shortcuts are Latin letters, also while another layout is active.
+# Ctrl and a digit copy that item, also when the layout has other signs there.
+# CrossMacro takes a number for a key code: 4 is the key of the digit 3.
 layout() { swaymsg -s "${sockets[0]}" -q input type:keyboard "$@"; }
+show; key ctrl+4
+wait_until number bytes_is "$HOME/2.png" --type image/png
+pass 'Ctrl+3 copies the third item'
+wait_until dismissed hidden
+layout xkb_layout fr
+show; key ctrl+4
+wait_until 'French number' bytes_is "$HOME/3.png" --type image/png
+pass 'Ctrl+3 copies the third item with a French layout'
+wait_until dismissed hidden
+
+# Shortcuts are Latin letters, also while another layout is active.
 layout xkb_layout '"us,ru"'
 layout xkb_switch_layout 1
 show; key ctrl+p

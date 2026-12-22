@@ -17,6 +17,8 @@ use crate::store::Entry;
 
 const ROW_HEIGHT: i32 = 66;
 const SQUARE_HEIGHT: i32 = 116;
+/// Ctrl+1 to Ctrl+9 copy the first items.
+pub(super) const NUMBERED: u32 = 9;
 
 fn kind_icon(kind: Kind) -> &'static str {
     match kind {
@@ -218,6 +220,26 @@ fn load_thumbnail(cell: &Rc<Bound>, entry: &Entry, picture: &gtk::Picture, glyph
     });
 }
 
+/// The number that copies an item with Ctrl, visible while Ctrl is held.
+fn number_label(item: &gtk::ListItem) -> gtk::Label {
+    let label = gtk::Label::builder()
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .can_target(false)
+        .css_classes(["yd-number"])
+        .build();
+    let weak = label.downgrade();
+    item.connect_position_notify(move |item| {
+        if let Some(label) = weak.upgrade() {
+            let number = item.position().saturating_add(1);
+            label.set_visible(number <= NUMBERED);
+            if number <= NUMBERED {
+                label.set_text(&number.to_string());
+            }
+        }
+    });
+    label
+}
+
 struct RowWidgets {
     cell: Rc<Bound>,
     badge: gtk::Overlay,
@@ -351,6 +373,7 @@ fn build_row(panel: Weak<Panel>, item: &gtk::ListItem) -> Rc<RowWidgets> {
     badge.set_child(Some(&swatch));
     badge.add_overlay(&thumb);
     badge.add_overlay(&glyph);
+    badge.add_overlay(&number_label(item));
     root.append(&badge);
 
     let texts = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -511,6 +534,13 @@ fn build_square(panel: Weak<Panel>, item: &gtk::ListItem) -> Rc<SquareWidgets> {
     star.set_margin_top(6);
     star.set_margin_end(6);
     root.add_overlay(&star);
+
+    let number = number_label(item);
+    number.set_halign(gtk::Align::Start);
+    number.set_valign(gtk::Align::Start);
+    number.set_margin_top(6);
+    number.set_margin_start(6);
+    root.add_overlay(&number);
 
     let cell = Rc::new(Bound {
         panel,

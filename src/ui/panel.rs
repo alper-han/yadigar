@@ -38,6 +38,16 @@ fn key_hint(key: &str) -> (gtk::Box, gtk::Label) {
     (item, text)
 }
 
+/// The number of a pressed key. Layouts like French have other signs or
+/// accents on the number row, so its position counts there.
+fn number(key: gdk::Key, event: Option<&gdk::KeyEvent>) -> Option<u32> {
+    let number = match key.to_unicode() {
+        Some(sign) if sign.is_ascii_alphanumeric() => sign.to_digit(10)?,
+        _ => event?.keycode().checked_sub(9)?,
+    };
+    (1..=tile::NUMBERED).contains(&number).then_some(number)
+}
+
 struct Chip {
     button: gtk::Button,
     image: gtk::Image,
@@ -596,6 +606,7 @@ impl Panel {
 
     pub fn on_hide(&self) {
         self.delete_down.set(false);
+        self.grid.remove_css_class("yd-numbered");
         self.close_popovers();
         self.close_preview();
         self.root.remove_css_class("yd-appear");
@@ -915,6 +926,14 @@ impl Panel {
         }
     }
 
+    fn copy_number(&self, number: u32) {
+        let position = number - 1;
+        if let Some(entry) = tile::entry_of(self.model.item(position)) {
+            self.reveal(position);
+            self.copy(&entry.key, CopyMode::Default);
+        }
+    }
+
     pub fn delete(&self, key: &str) {
         self.error.set_visible(false);
         app::get().delete(key);
@@ -1149,6 +1168,10 @@ impl Panel {
         use gdk::Key;
         let enter = matches!(key, Key::Return | Key::KP_Enter | Key::ISO_Enter);
         let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+        if !matches!(key, Key::Control_L | Key::Control_R) {
+            // A popover may get the release of Ctrl.
+            self.grid.remove_css_class("yd-numbered");
+        }
         if self.popover_open() {
             if key == Key::Escape {
                 self.close_popovers();
@@ -1187,6 +1210,10 @@ impl Panel {
             }
             return glib::Propagation::Stop;
         }
+        if matches!(key, Key::Control_L | Key::Control_R) {
+            self.grid.add_css_class("yd-numbered");
+            return glib::Propagation::Proceed;
+        }
         let modifiers = state & gtk::accelerator_get_default_mod_mask();
         let ctrl = gdk::ModifierType::CONTROL_MASK;
         // Also with a layout like Russian or Arabic active, which has no "p".
@@ -1209,6 +1236,12 @@ impl Panel {
         }
         if shortcut(Key::z) && app::get().store.borrow().can_undo() {
             self.undo_delete();
+            return glib::Propagation::Stop;
+        }
+        if modifiers == ctrl
+            && let Some(number) = number(key, event)
+        {
+            self.copy_number(number);
             return glib::Propagation::Stop;
         }
         if modifiers == (ctrl | gdk::ModifierType::SHIFT_MASK) && key == Key::BackSpace {
@@ -1262,8 +1295,10 @@ impl Panel {
     }
 
     pub fn key_released(&self, key: gdk::Key) {
-        if matches!(key, gdk::Key::Delete | gdk::Key::KP_Delete) {
-            self.delete_down.set(false);
+        match key {
+            gdk::Key::Delete | gdk::Key::KP_Delete => self.delete_down.set(false),
+            gdk::Key::Control_L | gdk::Key::Control_R => self.grid.remove_css_class("yd-numbered"),
+            _ => {}
         }
     }
 }
