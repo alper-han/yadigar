@@ -125,9 +125,10 @@ copied 'X11 bare text/plain preserves Unicode' 'keep this ıİçş' -target text
 wait_until dismissed hidden
 pass 'copy dismisses panel'
 show
-cm run key down ctrl move abs "$((win_x+300))" "$((win_y+286))" click current left \
+# These points are inside the rows with the padding of any GTK version.
+cm run key down ctrl move abs "$((win_x+300))" "$((win_y+305))" click current left \
   move abs "$((win_x+300))" "$((win_y+212))" click current left key up ctrl
-shot x11-5-marked.png
+sleep .3; shot x11-5-marked.png
 key Return
 copied 'Ctrl+click marks items to copy together' 'newer text
 keep this ıİçş'
