@@ -56,13 +56,13 @@ Check that the signature is valid and **your exact file** is listed as `OK`.
 <details>
 <summary>Nix and Home Manager</summary>
 
-To install with Nix, run this from the project directory:
+To install with Nix, run:
 
 ```sh
-nix profile add .
+nix profile add github:alper-han/yadigar
 ```
 
-For Home Manager, add `inputs.yadigar.url = "path:/absolute/path/to/yadigar";` to your flake and pass `inputs` to your Home Manager module:
+For Home Manager, add `inputs.yadigar.url = "github:alper-han/yadigar";` to your flake and pass `inputs` to your Home Manager module:
 
 ```nix
 { inputs, ... }: {
