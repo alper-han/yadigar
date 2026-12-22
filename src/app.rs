@@ -18,6 +18,9 @@ use crate::theme::Theme;
 use crate::ui::Ui;
 use keys::Keys;
 
+/// How long a deletion can be undone while the panel stays open.
+const UNDO_SECONDS: u32 = 10;
+
 pub struct App {
     pub gtk: gtk::Application,
     pub backend: Backend,
@@ -31,6 +34,8 @@ pub struct App {
     pub theme: Rc<Theme>,
     ui: RefCell<Option<Rc<Ui>>>,
     keys: Keys,
+    /// Ends the time to undo a deletion.
+    undo_timer: RefCell<Option<glib::SourceId>>,
     _hold: gio::ApplicationHoldGuard,
 }
 
@@ -85,6 +90,7 @@ pub fn startup(gtk_app: &gtk::Application, backend: Backend) {
         ui: RefCell::new(None),
         _hold: gtk_app.hold(),
         prune_timer: RefCell::default(),
+        undo_timer: RefCell::default(),
     });
     APP.with(|a| {
         let _ = a.set(app.clone());
@@ -121,8 +127,7 @@ pub fn on_captured(entry: Entry) {
     };
     app.cancel_pending();
     app.store.borrow_mut().ingest(entry);
-    app.prune();
-    app.refresh();
+    app.favorites_changed();
 }
 
 impl App {
@@ -386,9 +391,35 @@ impl App {
         })
     }
 
+    /// Delete an item. It can return for a while, but only in this panel.
     pub fn delete(self: &Rc<Self>, key: &str) {
         self.store.borrow_mut().delete(key);
         self.favorites_changed();
+        let timer = glib::timeout_add_seconds_local_once(UNDO_SECONDS, || {
+            let app = get();
+            app.undo_timer.take();
+            app.forget_deleted();
+        });
+        if let Some(previous) = self.undo_timer.replace(Some(timer)) {
+            previous.remove();
+        }
+    }
+
+    /// Bring back the item deleted last, and return its key.
+    pub fn undo_delete(self: &Rc<Self>) -> Option<String> {
+        let key = self.store.borrow_mut().undo_delete()?;
+        self.favorites_changed();
+        Some(key)
+    }
+
+    pub fn forget_deleted(self: &Rc<Self>) {
+        if let Some(timer) = self.undo_timer.take() {
+            timer.remove();
+        }
+        let forgotten = self.store.borrow_mut().forget_deleted();
+        if forgotten {
+            self.favorites_changed();
+        }
     }
 
     pub fn set_pinned(self: &Rc<Self>, key: &str, pinned: bool) -> bool {

@@ -25,6 +25,19 @@ const TAB_ICONS: [&str; 5] = ["notes", "image", "link", "folder", "star"];
 const IMAGES_TAB: usize = 1;
 const FAVORITES_TAB: usize = 4;
 
+/// A key and what it does, for the footer.
+fn key_hint(key: &str) -> (gtk::Box, gtk::Label) {
+    let item = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+    let key_label = gtk::Label::new(Some(key));
+    key_label.add_css_class("yd-key");
+    let text = gtk::Label::new(None);
+    text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    text.add_css_class("yd-hint");
+    item.append(&key_label);
+    item.append(&text);
+    (item, text)
+}
+
 struct Chip {
     button: gtk::Button,
     image: gtk::Image,
@@ -122,6 +135,10 @@ pub struct Panel {
     hints: gtk::Box,
     hint_labels: Vec<gtk::Label>,
     error: gtk::Label,
+    undo: gtk::Box,
+    undo_button: gtk::Button,
+    undo_label: gtk::Label,
+    deleted_label: gtk::Label,
     menu_layer: gtk::Fixed,
     menu_box: gtk::Box,
     menu_rows: RefCell<Vec<gtk::Button>>,
@@ -281,14 +298,7 @@ impl Panel {
         hints.set_hexpand(true);
         let mut hint_labels = Vec::new();
         for (key, _) in HINTS {
-            let item = gtk::Box::new(gtk::Orientation::Horizontal, 7);
-            let key_label = gtk::Label::new(Some(key));
-            key_label.add_css_class("yd-key");
-            let text = gtk::Label::new(None);
-            text.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            text.add_css_class("yd-hint");
-            item.append(&key_label);
-            item.append(&text);
+            let (item, text) = key_hint(key);
             hints.append(&item);
             hint_labels.push(text);
         }
@@ -298,8 +308,18 @@ impl Panel {
         error.set_hexpand(true);
         error.set_xalign(0.0);
         error.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let undo = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let deleted_label = gtk::Label::new(None);
+        deleted_label.add_css_class("yd-hint");
+        deleted_label.set_hexpand(true);
+        deleted_label.set_xalign(0.0);
+        let (undo_hint, undo_label) = key_hint("Ctrl+Z");
+        let undo_button = plain_button(&undo_hint, "yd-undo");
+        undo.append(&deleted_label);
+        undo.append(&undo_button);
         footer.append(&hints);
         footer.append(&error);
+        footer.append(&undo);
         content.append(&footer);
 
         // Item menu, drawn inside the panel surface (as in the original
@@ -376,6 +396,10 @@ impl Panel {
             hints,
             hint_labels,
             error,
+            undo,
+            undo_button,
+            undo_label,
+            deleted_label,
             menu_layer,
             menu_box,
             menu_rows: RefCell::new(Vec::new()),
@@ -429,6 +453,12 @@ impl Panel {
             if let Some(p) = weak.upgrade() {
                 p.search.set_text("");
                 p.focus_search();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.undo_button.connect_clicked(move |_| {
+            if let Some(p) = weak.upgrade() {
+                p.undo_delete();
             }
         });
 
@@ -508,13 +538,15 @@ impl Panel {
     /// Show an error in place of the shortcut hints until the next opening.
     pub fn fail(&self) {
         self.error.set_text(tr(self.lang(), Msg::ActionFailed));
-        self.error.set_visible(true);
-        self.hints.set_visible(false);
+        self.show_footer(true);
     }
 
-    fn clear_error(&self) {
-        self.error.set_visible(false);
-        self.hints.set_visible(true);
+    /// Priority: error, undo, shortcuts.
+    fn show_footer(&self, failed: bool) {
+        let undo = !failed && app::get().store.borrow().can_undo();
+        self.error.set_visible(failed);
+        self.undo.set_visible(undo);
+        self.hints.set_visible(!failed && !undo);
     }
 
     pub(super) fn fit(&self, width: i32, height: i32) {
@@ -551,7 +583,7 @@ impl Panel {
     pub fn on_show(self: &Rc<Self>) {
         self.close_popovers();
         self.close_preview();
-        self.clear_error();
+        self.show_footer(false);
         let tab = app::get().settings().tab as usize;
         self.tab.set(tab.min(TABS.len() - 1));
         self.apply_tab_layout();
@@ -591,6 +623,7 @@ impl Panel {
             }
             drop(store);
             self.relabel_static();
+            self.show_footer(self.error.get_visible());
             self.populate(true);
             let store = app.store.borrow();
             preview::retain_thumbnails(|key| store.get(key).is_some());
@@ -677,9 +710,9 @@ impl Panel {
             label.set_text(tr(lang, msg));
         }
         self.preview.copy_label.set_text(tr(lang, Msg::Copy));
-        if self.error.is_visible() {
-            self.error.set_text(tr(lang, Msg::ActionFailed));
-        }
+        self.undo_label.set_text(tr(lang, Msg::Undo));
+        self.deleted_label.set_text(tr(lang, Msg::Deleted));
+        self.error.set_text(tr(lang, Msg::ActionFailed));
     }
 
     fn set_columns(&self) {
@@ -856,9 +889,13 @@ impl Panel {
         if next < 0 || next >= n {
             return;
         }
-        self.selection.set_selected(next as u32);
+        self.reveal(next as u32);
+    }
+
+    fn reveal(&self, position: u32) {
+        self.selection.set_selected(position);
         self.grid.scroll_to(
-            next as u32,
+            position,
             gtk::ListScrollFlags::NONE,
             None::<gtk::ScrollInfo>,
         );
@@ -879,7 +916,19 @@ impl Panel {
     }
 
     pub fn delete(&self, key: &str) {
+        self.error.set_visible(false);
         app::get().delete(key);
+    }
+
+    fn undo_delete(&self) {
+        let Some(key) = app::get().undo_delete() else {
+            return;
+        };
+        let position = (0..self.model.n_items())
+            .find(|&i| tile::entry_of(self.model.item(i)).is_some_and(|e| e.key == key));
+        if let Some(position) = position {
+            self.reveal(position);
+        }
     }
 
     pub fn set_pinned(&self, key: &str, pinned: bool) {
@@ -1156,6 +1205,10 @@ impl Panel {
         }
         if shortcut(Key::r) {
             self.retention_button.popup();
+            return glib::Propagation::Stop;
+        }
+        if shortcut(Key::z) && app::get().store.borrow().can_undo() {
+            self.undo_delete();
             return glib::Propagation::Stop;
         }
         if modifiers == (ctrl | gdk::ModifierType::SHIFT_MASK) && key == Key::BackSpace {

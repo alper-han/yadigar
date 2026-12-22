@@ -73,6 +73,8 @@ catalog! {
     NoPreview => "المعاينة غير متاحة";
     QrUnavailable => "تعذّر إنشاء رمز QR";
     ActionFailed => "تعذّر إكمال الإجراء";
+    Deleted => "تم الحذف";
+    Undo => "تراجع";
     Settings => "الإعدادات";
     Language => "اللغة";
     Theme => "المظهر";

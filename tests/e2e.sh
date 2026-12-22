@@ -276,8 +276,14 @@ for quit in stop_daemon terminate; do
   wait_until dismissed hidden
   show; key Delete
   status_is 'huge favorite deleted' 'images=0 links=1 files=0 favorites=2'
-  wait_until 'deleted file' files_left 3
+  files_left 4 || fail 'file removed while the deletion can be undone'
+  shot 18-undo
+  key ctrl+z
+  status_is 'deletion undone' 'images=1 links=1 files=0 favorites=3'
+  key Delete
+  status_is 'huge favorite deleted again' 'images=0 links=1 files=0 favorites=2'
   hide
+  wait_until 'deleted file' files_left 3
   wl-copy --type image/png <"$HOME/noise.png"
   status_is 'huge image captured again' 'images=1'
 done

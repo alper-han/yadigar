@@ -73,6 +73,8 @@ catalog! {
     NoPreview => "Visualização indisponível";
     QrUnavailable => "Não foi possível gerar o código QR";
     ActionFailed => "Não foi possível concluir a ação";
+    Deleted => "Excluído";
+    Undo => "Desfazer";
     Settings => "Configurações";
     Language => "Idioma";
     Theme => "Tema";

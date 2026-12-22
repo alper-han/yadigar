@@ -233,6 +233,9 @@ messages! {
     NoPreview,
     QrUnavailable,
     ActionFailed,
+    /// Footer (short): the item was deleted. A button offers to undo that.
+    Deleted,
+    Undo,
     Settings,
     Language,
     /// Heading for the next three choices.

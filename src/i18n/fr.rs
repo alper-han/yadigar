@@ -73,6 +73,8 @@ catalog! {
     NoPreview => "Aucun aperçu";
     QrUnavailable => "Impossible de créer le code QR";
     ActionFailed => "L’action n’a pas abouti";
+    Deleted => "Supprimé";
+    Undo => "Annuler";
     Settings => "Paramètres";
     Language => "Langue";
     Theme => "Thème";

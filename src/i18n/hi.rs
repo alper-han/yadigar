@@ -73,6 +73,8 @@ catalog! {
     NoPreview => "झलक उपलब्ध नहीं है";
     QrUnavailable => "QR कोड नहीं बनाया जा सका";
     ActionFailed => "कार्रवाई पूरी नहीं हो सकी";
+    Deleted => "मिटाया गया";
+    Undo => "पूर्ववत करें";
     Settings => "सेटिंग";
     Language => "भाषा";
     Theme => "थीम";

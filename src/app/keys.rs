@@ -256,8 +256,7 @@ impl App {
             }
         };
         self.keys.state.set(state);
-        self.prune();
-        self.refresh();
+        get().favorites_changed();
     }
 
     pub fn protection(&self) -> Protection {

@@ -131,6 +131,7 @@ impl Ui {
                 panel.on_hide();
             }
             crate::capture::forget_secret();
+            app::get().forget_deleted();
             let (window, fired) = (window.downgrade(), release.clone());
             let last = last_monitor.clone();
             let timer = glib::timeout_add_seconds_local_once(RELEASE_SECONDS, move || {

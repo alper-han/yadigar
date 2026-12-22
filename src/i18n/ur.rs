@@ -73,6 +73,8 @@ catalog! {
     NoPreview => "پیش منظر دستیاب نہیں";
     QrUnavailable => "\u{200f}QR کوڈ نہیں بن سکا";
     ActionFailed => "کارروائی مکمل نہیں ہو سکی";
+    Deleted => "حذف ہو گیا";
+    Undo => "کالعدم کریں";
     Settings => "ترتیبات";
     Language => "زبان";
     Theme => "تھیم";

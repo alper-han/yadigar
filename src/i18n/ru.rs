@@ -73,6 +73,8 @@ catalog! {
     NoPreview => "Просмотр недоступен";
     QrUnavailable => "Не удалось создать QR-код";
     ActionFailed => "Не удалось выполнить действие";
+    Deleted => "Удалено";
+    Undo => "Отменить";
     Settings => "Настройки";
     Language => "Язык";
     Theme => "Тема";

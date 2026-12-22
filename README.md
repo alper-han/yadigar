@@ -100,6 +100,8 @@ If you use the AppImage, replace `yadigar` in these commands with the full path 
 | Select an item | **Arrow keys** |
 | Preview an item | **Space** with an empty search |
 | Copy and close | **Enter** |
+| Delete an item | **Delete** with an empty search |
+| Undo a deletion | **Ctrl+Z** within 10 seconds, before closing the panel |
 | Pause or resume recording | **Ctrl+P** |
 | Change how long to keep history | **Ctrl+R** |
 

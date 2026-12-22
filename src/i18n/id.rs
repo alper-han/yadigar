@@ -73,6 +73,8 @@ catalog! {
     NoPreview => "Pratinjau tidak tersedia";
     QrUnavailable => "Kode QR tidak dapat dibuat";
     ActionFailed => "Tindakan gagal";
+    Deleted => "Dihapus";
+    Undo => "Urungkan";
     Settings => "Pengaturan";
     Language => "Bahasa";
     Theme => "Tema";

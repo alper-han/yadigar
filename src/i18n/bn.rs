@@ -73,6 +73,8 @@ catalog! {
     NoPreview => "প্রিভিউ নেই";
     QrUnavailable => "QR কোড তৈরি করা যায়নি";
     ActionFailed => "কাজটি সম্পন্ন করা যায়নি";
+    Deleted => "মুছে ফেলা হয়েছে";
+    Undo => "পূর্বাবস্থায় ফেরান";
     Settings => "সেটিংস";
     Language => "ভাষা";
     Theme => "থিম";

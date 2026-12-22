@@ -73,6 +73,8 @@ catalog! {
     NoPreview => "Önizleme yok";
     QrUnavailable => "QR oluşturulamadı";
     ActionFailed => "İşlem tamamlanamadı";
+    Deleted => "Silindi";
+    Undo => "Geri al";
     Settings => "Ayarlar";
     Language => "Dil";
     Theme => "Tema";

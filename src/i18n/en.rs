@@ -73,6 +73,8 @@ catalog! {
     NoPreview => "No preview";
     QrUnavailable => "QR code unavailable";
     ActionFailed => "Action failed";
+    Deleted => "Deleted";
+    Undo => "Undo";
     Settings => "Settings";
     Language => "Language";
     Theme => "Theme";

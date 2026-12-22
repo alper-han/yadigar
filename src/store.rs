@@ -122,6 +122,9 @@ pub struct Store {
     keyring: Slot,
     file: Slot,
     session_only: bool,
+    /// Deleted moments ago, last one at the end. Nothing changes on disk until
+    /// `forget_deleted`: a crash rather brings a favorite back than loses it.
+    deleted: Vec<Rc<Entry>>,
     /// Favorites no longer listed whose files still exist, to bring them back
     /// if removing them fails.
     removing: Vec<Rc<Entry>>,
@@ -139,6 +142,7 @@ impl Store {
             keyring: Slot::Closed,
             file: Slot::Closed,
             session_only,
+            deleted: Vec::new(),
             removing: Vec::new(),
             failed: false,
         };
@@ -214,6 +218,7 @@ impl Store {
         if self.session_only {
             return;
         }
+        self.forget_deleted();
         let vault = loaded.vault;
         let mut changed = loaded.dropped;
         let (mut drop_loaded, mut drop_known) = (Vec::new(), Vec::new());
@@ -256,6 +261,7 @@ impl Store {
     pub fn detach(&mut self, keeper: Keeper) {
         if let Slot::Open(vault) = self.slot(keeper) {
             let vault = vault.clone();
+            self.forget_deleted();
             flush(&vault);
             self.settle();
             flush(&vault);
@@ -309,7 +315,7 @@ impl Store {
     /// The current index text of `vault`.
     fn index(&self, vault: &Vault) -> String {
         let index = glib::KeyFile::new();
-        for entry in &self.entries {
+        for entry in self.entries.iter().chain(&self.deleted) {
             if entry.keeper() == Some(vault.keeper) {
                 entry.list_in(&index);
             }
@@ -358,7 +364,8 @@ impl Store {
             }
             for name in &failed.add {
                 self.removing.retain(|e| !e.is_saved_as(name));
-                if let Some(entry) = self.entries.iter_mut().find(|e| e.is_saved_as(name)) {
+                let mut entries = self.entries.iter_mut().chain(&mut self.deleted);
+                if let Some(entry) = entries.find(|e| e.is_saved_as(name)) {
                     let entry = Rc::make_mut(entry);
                     entry.pinned = false;
                     entry.saved = None;
@@ -411,6 +418,7 @@ impl Store {
 
     /// Finish writing favorites, before a vault is closed.
     pub fn flush(&mut self) {
+        self.forget_deleted();
         self.vaults().for_each(|vault| flush(vault));
         self.settle();
         self.vaults().for_each(|vault| flush(vault));
@@ -446,6 +454,10 @@ impl Store {
 
     /// Add a captured item; a repeat only refreshes the stamp.
     pub fn ingest(&mut self, entry: Entry) {
+        if let Some(i) = self.deleted.iter().position(|e| e.key == entry.key) {
+            let deleted = self.deleted.remove(i);
+            self.remove_saved(deleted);
+        }
         if let Some(i) = self.position(&entry.key) {
             self.restamp(i, entry.stamp_ms);
         } else {
@@ -474,11 +486,40 @@ impl Store {
         });
     }
 
+    /// Take an item off the list. `undo_delete` can bring it back.
     pub fn delete(&mut self, key: &str) {
         if let Some(i) = self.position(key) {
             let entry = self.entries.remove(i);
+            self.deleted.push(entry);
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.deleted.is_empty()
+    }
+
+    /// Bring back the item deleted last, and return its key.
+    pub fn undo_delete(&mut self) -> Option<String> {
+        let entry = self.deleted.pop()?;
+        let key = entry.key.clone();
+        if self.position(&key).is_some() {
+            // An older file of the same favorite could not be removed.
+            self.remove_saved(entry);
+        } else {
+            self.insert_sorted(entry);
+            self.trim();
+        }
+        Some(key)
+    }
+
+    /// Give up deleted items for good. Returns whether there were any.
+    pub fn forget_deleted(&mut self) -> bool {
+        let deleted = std::mem::take(&mut self.deleted);
+        let any = !deleted.is_empty();
+        for entry in deleted {
             self.remove_saved(entry);
         }
+        any
     }
 
     /// Star an item now. Its file is written by `save`.
@@ -535,6 +576,7 @@ impl Store {
 
     pub fn clear_unpinned(&mut self) {
         self.entries.retain(|e| e.pinned);
+        self.deleted.retain(|e| e.pinned);
     }
 
     pub fn has_session_items(&self) -> bool {
@@ -1102,6 +1144,78 @@ mod tests {
     }
 
     #[test]
+    fn deleted_items_return_until_they_are_forgotten() {
+        let dir = config::temp_dir();
+        let mut store = open(&dir, false);
+        let kept = star(&mut store, text("kept", 1));
+        let favorite = star(&mut store, text("favorite", 2));
+        let path = file_of(&store, &favorite);
+        store.ingest(text("plain", 3));
+        let plain = text("plain", 3).key;
+
+        // Another write meanwhile, then a crash: the favorite is still saved.
+        store.delete(&favorite);
+        store.delete(&plain);
+        assert!(store.can_undo() && store.counts() == [1, 0, 0, 0, 1]);
+        store.touch(&kept, 4);
+        store.vaults().for_each(|vault| vault.flush().unwrap());
+        assert_eq!(open(&dir, false).counts()[4], 2);
+
+        // The last one returns first, each to its place.
+        assert_eq!(store.undo_delete().as_ref(), Some(&plain));
+        assert_eq!(store.undo_delete().as_ref(), Some(&favorite));
+        assert!(store.undo_delete().is_none() && !store.can_undo());
+        let order: Vec<_> = store.entries.iter().map(|e| e.key.clone()).collect();
+        assert_eq!(order, [kept.as_str(), &plain, &favorite]);
+        assert!(store.get(&favorite).unwrap().pinned);
+        store.flush();
+        assert_eq!(open(&dir, false).counts()[4], 2);
+
+        // Clearing the history also gives up its deleted items.
+        store.delete(&favorite);
+        store.delete(&plain);
+        store.clear_unpinned();
+        assert_eq!(store.undo_delete().as_ref(), Some(&favorite));
+        assert!(!store.can_undo());
+
+        // The same content copied again is a new item, not the old favorite.
+        store.delete(&favorite);
+        store.ingest(text("favorite", 5));
+        assert!(!store.can_undo() && !store.get(&favorite).unwrap().pinned);
+        store.flush();
+        assert!(!path.exists());
+
+        store.delete(&kept);
+        store.flush();
+        assert!(!store.can_undo());
+        assert_eq!(open(&dir, false).counts()[4], 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_star_that_fails_after_a_deletion_returns_as_an_ordinary_item() {
+        let dir = config::temp_dir();
+        let mut store = open(&dir, false);
+        star(&mut store, text("first", 1));
+        let index = dir.join("vault-local").join("index");
+        fs::remove_file(&index).unwrap();
+        fs::create_dir(&index).unwrap();
+        let item = text("item", 2);
+        let key = item.key.clone();
+        store.ingest(item);
+        store.pin(&key).unwrap();
+        store.delete(&key);
+        store
+            .vaults()
+            .for_each(|vault| drop(vault.flush().unwrap_err()));
+        assert!(store.settle() && store.take_failure());
+        assert_eq!(store.undo_delete(), Some(key.clone()));
+        let entry = store.get(&key).unwrap();
+        assert!(!entry.pinned && entry.content().is_ok());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn prune_keeps_favorites() {
         let dir = config::temp_dir();
         let mut store = open(&dir, false);
@@ -1333,6 +1447,10 @@ mod tests {
         store.pin(&key).unwrap();
         store.detach(Keeper::Keyring);
         assert!(snapshot(&dir).is_empty() && store.get(&key).unwrap().pinned);
+        // Neither does looking for the keyring again end the time to undo.
+        store.delete(&key);
+        store.detach(Keeper::Keyring);
+        assert_eq!(store.undo_delete().as_ref(), Some(&key));
         store.flush();
         assert!(open(&dir, false).get(&key).unwrap().pinned);
         fs::remove_dir_all(dir).unwrap();

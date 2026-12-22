@@ -73,6 +73,8 @@ catalog! {
     NoPreview => "无法预览";
     QrUnavailable => "无法生成二维码";
     ActionFailed => "操作失败";
+    Deleted => "已删除";
+    Undo => "撤销";
     Settings => "设置";
     Language => "语言";
     Theme => "主题";
