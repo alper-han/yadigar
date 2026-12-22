@@ -66,6 +66,9 @@ catalog! {
     StarDisk => "Tambahkan ke favorit";
     SessionOnly => "Hanya sesi ini";
     LocalDisk => "Di disk (terenkripsi)";
+    KeepHeading => "Saat aplikasi sumber ditutup";
+    KeepOn => "Pertahankan salinan terakhir";
+    KeepOff => "Biarkan papan klip kosong";
     MenuUnpin => "Hapus dari favorit";
     MenuTitle => "Nama…";
     TitleHint => "Nama favorit ini";

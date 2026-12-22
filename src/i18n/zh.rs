@@ -66,6 +66,9 @@ catalog! {
     StarDisk => "添加到收藏";
     SessionOnly => "仅本次会话";
     LocalDisk => "保存到磁盘（加密）";
+    KeepHeading => "来源应用关闭时";
+    KeepOn => "保留最后一次复制的内容";
+    KeepOff => "让剪贴板保持为空";
     MenuUnpin => "取消收藏";
     MenuTitle => "命名…";
     TitleHint => "为此收藏命名";

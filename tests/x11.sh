@@ -95,11 +95,11 @@ choose_language() {
   pass "keyboard language selection persists: $1"
   after_popup
 }
-choose_language ar 13
+choose_language ar 15
 shot x11-4-arabic.png
 key ctrl+,
 popup_shot x11-4-settings-arabic.png
-choose_language tr 11
+choose_language tr 13
 key ctrl+r
 popup_shot x11-5-retention.png
 key Down Return
@@ -164,6 +164,46 @@ yd clear; status_is cleared texts=0
 xclip -selection clipboard -target image/png <"$HOME/large.png"
 status_is 'large image captured' 'images=1'
 yd clear; status_is cleared images=0
+
+# What an application copied goes when it closes, unless the last copy is kept.
+nothing_offered() { ! xclip -selection clipboard -o -target TARGETS >/dev/null 2>&1; }
+opens() {
+  xclip -quiet -selection clipboard -target "$3" <"$2" >/dev/null 2>&1 &
+  owner_pid=$!
+  status_is "copied from a running app ($1)" "$1"
+}
+closes() { kill "$owner_pid"; wait "$owner_pid" || :; owner_pid=''; }
+stays_empty() { closes; sleep .6; nothing_offered || fail "$1"; pass "$1"; }
+printf 'kept text' >"$HOME/kept.txt"; printf '<p>kept <b>html</b></p>' >"$HOME/kept.html"
+printf 'file://%s\r\n' "$HOME/one" "$HOME/two" >"$HOME/list"
+opens texts=1 "$HOME/kept.txt" UTF8_STRING
+stays_empty 'the clipboard is empty after its app closed'
+yd clear
+show; key ctrl+,
+key Down Down Down Down Down
+popup_shot x11-7-keep.png
+key Return
+wait_until 'keeping enabled' grep -qx keep_clipboard=on "$HOME/.local/state/yadigar/state.ini"
+after_popup; hide
+opens texts=1 "$HOME/kept.txt" UTF8_STRING; closes
+wait_until 'kept text' bytes_is "$HOME/kept.txt" -target UTF8_STRING
+opens texts=2 "$HOME/kept.html" text/html; closes
+wait_until 'kept HTML' bytes_is "$HOME/kept.html" -target text/html
+copied 'HTML is kept with its text' 'kept html' -target UTF8_STRING
+opens images=1 "$HOME/large.png" image/png; closes
+wait_until 'kept image' bytes_is "$HOME/large.png" -target image/png
+opens files=1 "$HOME/list" text/uri-list; closes
+wait_until 'kept files' bytes_is "$HOME/list" -target text/uri-list
+sleep 1
+status_is 'a kept copy is not a new item' 'texts=2 images=1 links=0 files=1'
+python3 "$test_dir/xwindows.py" secret &
+owner_pid=$!
+sleep .5
+stays_empty 'a secret never comes back'
+printf 'cleared' >"$HOME/kept.txt"
+opens texts=3 "$HOME/kept.txt" UTF8_STRING
+yd clear
+stays_empty 'a cleared copy never comes back'
 
 # A long unbroken paragraph used to block the GTK command receiver for seconds.
 head -c 65536 /dev/zero | tr '\0' x >"$HOME/long"

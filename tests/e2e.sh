@@ -368,6 +368,54 @@ wait_until dismissed hidden
 yd clear
 stop_daemon
 
+# What an application copied goes when it closes, unless the last copy is kept.
+nothing_offered() { ! wl-paste --list-types >/dev/null 2>&1; }
+opens() {
+  wl-copy --foreground "${@:3}" <"$2" &
+  owner_pid=$!
+  if [[ $1 ]]; then status_is "copied from a running app ($1)" "$1"; else sleep .4; fi
+}
+closes() { kill "$owner_pid"; wait "$owner_pid" || :; owner_pid=''; }
+stays_empty() { closes; sleep .6; nothing_offered || fail "$1"; pass "$1"; }
+printf 'kept text' >"$HOME/kept.txt"; printf '<p>kept <b>html</b></p>' >"$HOME/kept.html"
+{ printf '\x89PNG\r\n\x1a\n'; head -c 3000000 /dev/urandom; } >"$HOME/kept.png"
+start_daemon
+status_is 'keeping is off by default' texts=1
+opens texts=2 "$HOME/kept.txt"
+stays_empty 'the clipboard is empty after its app closed'
+stop_daemon
+printf '[yadigar]\nkeep_clipboard=on\n' >"$state"
+start_daemon
+status_is 'start with keeping on' texts=1
+opens texts=2 "$HOME/kept.txt"; closes
+wait_until 'kept text' bytes_is "$HOME/kept.txt" --type 'text/plain;charset=utf-8'
+opens texts=3 "$HOME/kept.html" --type text/html; closes
+wait_until 'kept HTML' bytes_is "$HOME/kept.html" --type text/html
+copied 'HTML is kept with its text' 'kept html' --type text/plain
+opens images=1 "$HOME/kept.png" --type image/png; closes
+wait_until 'kept image' bytes_is "$HOME/kept.png" --type image/png
+opens images=2 "$HOME/large.bmp" --type image/bmp; closes
+wait_until 'kept compressed image' bytes_is "$HOME/large.bmp" --type image/bmp
+opens files=1 "$HOME/list" --type text/uri-list; closes
+wait_until 'kept files' bytes_is "$HOME/list" --type text/uri-list
+copied 'kept files can be pasted in a file manager' "copy
+file://$HOME/one
+file://$HOME/two" --type x-special/gnome-copied-files
+sleep 1
+status_is 'a kept copy is not a new item' 'texts=3 images=2 links=1 files=1'
+opens '' "$HOME/kept.txt" --type x-kde-passwordManagerHint
+stays_empty 'a secret never comes back'
+yd private on
+opens '' "$HOME/kept.html"
+stays_empty 'a copy in private mode never comes back'
+yd private off
+printf 'cleared' >"$HOME/kept.txt"
+opens texts=4 "$HOME/kept.txt"
+yd clear
+stays_empty 'a cleared copy never comes back'
+wl-copy 'last one'; status_is 'recording goes on' texts=2
+stop_daemon
+
 # The monitor has its own connection. Losing only that one must be visible and temporary.
 python3 "$test_dir/wlproxy.py" "$WAYLAND_DISPLAY" monitor-proxy "$HOME/cut" &
 proxy_pid=$!
@@ -401,4 +449,19 @@ for lang in en tr; do
   : >"$HOME/yadigar.log"
   stop_daemon
 done
+# What was copied while the monitor was away is not known, so nothing returns.
+printf '[yadigar]\nkeep_clipboard=on\n' >"$state"
+start_daemon WAYLAND_DISPLAY=monitor-proxy
+status_is 'keeping through its own connection' "capture=$capture"
+printf 'before the cut' >"$HOME/kept.txt"
+opens texts=2 "$HOME/kept.txt"
+touch "$HOME/cut"; status_is 'monitor lost' 'capture=unavailable'
+wl-copy --foreground 'during the cut' & other_pid=$!
+wait_until 'unseen copy' clipboard_is 'during the cut'
+wait "$owner_pid" || :
+rm "$HOME/cut"; status_is 'monitor back' "capture=$capture"
+owner_pid=$other_pid
+stays_empty 'an older copy does not replace an unseen one'
+: >"$HOME/yadigar.log"
+stop_daemon
 printf 'passed=%d failed=0\n' "$passed"

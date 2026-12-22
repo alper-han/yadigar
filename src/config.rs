@@ -48,6 +48,8 @@ pub struct Settings {
     pub tab: u32,
     pub session_only: bool,
     pub force_session: bool,
+    /// Publish the last copy again when its application closes.
+    pub keep_clipboard: bool,
 }
 
 impl Default for Settings {
@@ -60,6 +62,7 @@ impl Default for Settings {
             tab: 0,
             session_only: false,
             force_session: false,
+            keep_clipboard: false,
         }
     }
 }
@@ -129,6 +132,14 @@ fn parse_retention(s: &str) -> Option<u32> {
         .filter(|v| RETENTION.iter().any(|(m, ..)| m == v))
 }
 
+fn parse_switch(s: &str) -> Option<bool> {
+    match s {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    }
+}
+
 /// state.ini wins over config.ini; invalid values fall back to the default.
 pub fn parse(config: Option<&glib::KeyFile>, state: Option<&glib::KeyFile>) -> Settings {
     fn pick<T>(
@@ -156,6 +167,8 @@ pub fn parse(config: Option<&glib::KeyFile>, state: Option<&glib::KeyFile>) -> S
             .and_then(|v| v.parse().ok())
             .filter(|&t| t < TABS.len() as u32)
             .unwrap_or(default.tab),
+        keep_clipboard: pick(config, state, "keep_clipboard", parse_switch)
+            .unwrap_or(default.keep_clipboard),
     }
 }
 
@@ -491,15 +504,18 @@ mod tests {
     #[test]
     fn state_overrides_config_and_invalid_values_fall_back() {
         let config = keyfile(
-            "[yadigar]\nlanguage=tr\ntheme=light\nretention=60\ntheme_file=/x/t.css\ntab=3\n",
+            "[yadigar]\nlanguage=tr\ntheme=light\nretention=60\ntheme_file=/x/t.css\ntab=3\nkeep_clipboard=on\n",
         );
-        let state = keyfile("[yadigar]\ntheme=dark\nretention=7\ntab=2\n");
+        let state = keyfile("[yadigar]\ntheme=dark\nretention=7\ntab=2\nkeep_clipboard=yes\n");
         let s = parse(Some(&config), Some(&state));
         assert_eq!(s.language, "tr");
         assert_eq!(s.theme, ThemeMode::Dark);
         assert_eq!(s.retention, 60);
         assert_eq!(s.tab, 2);
         assert_eq!(s.theme_file, Some(PathBuf::from("/x/t.css")));
+        assert!(s.keep_clipboard);
+        let off = keyfile("[yadigar]\nkeep_clipboard=off\n");
+        assert!(!parse(Some(&config), Some(&off)).keep_clipboard);
         let s = parse(Some(&keyfile("[yadigar]\ntab=4\nlanguage=de\n")), None);
         assert_eq!(s, Settings::default());
     }

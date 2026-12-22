@@ -256,6 +256,19 @@ pub fn fill_settings(popover: &gtk::Popover) {
             app::get().set_session_only(session)
         }));
     }
+    if app.backend != Backend::FocusOnly {
+        column.append(&heading(tr(lang, Msg::KeepHeading)));
+        for (keep, msg) in [(true, Msg::KeepOn), (false, Msg::KeepOff)] {
+            let icon = if settings.keep_clipboard == keep {
+                "check"
+            } else {
+                "content_paste"
+            };
+            column.append(&row(popdown(popover), icon, tr(lang, msg), move || {
+                app::get().set_keep_clipboard(keep)
+            }));
+        }
+    }
     column.append(&heading(tr(lang, Msg::Language)));
     let languages = Lang::ALL.iter().map(|l| (l.code(), l.name()));
     for (code, name) in std::iter::once(("system", tr(lang, Msg::System))).chain(languages) {

@@ -98,6 +98,19 @@ pub fn now_ms() -> i64 {
     glib::real_time() / 1000
 }
 
+/// Changes of the clipboard's owner, counted also when none is left.
+static COPY: AtomicU64 = AtomicU64::new(0);
+/// Some applications empty the clipboard just before they fill it again.
+const SETTLE: Duration = Duration::from_millis(100);
+
+pub fn current_copy() -> u64 {
+    COPY.load(Ordering::Acquire)
+}
+
+fn next_copy() -> u64 {
+    COPY.fetch_add(1, Ordering::AcqRel) + 1
+}
+
 #[derive(Default)]
 struct Gate {
     epoch: AtomicU64,
@@ -120,6 +133,7 @@ impl Gate {
         Some(Transfer {
             gate: self,
             epoch,
+            copy: current_copy(),
             stamp: now_ms(),
         })
     }
@@ -183,6 +197,7 @@ fn note_secret(secret: bool) {
 struct Transfer<'a> {
     gate: &'a Gate,
     epoch: u64,
+    copy: u64,
     stamp: i64,
 }
 
@@ -215,7 +230,7 @@ impl Transfer<'static> {
         if let Some(entry) = entry {
             glib::idle_add_once(move || {
                 if self.current() && !config::is_private() {
-                    crate::app::on_captured(entry);
+                    crate::app::on_captured(entry, self.copy);
                 }
             });
         }

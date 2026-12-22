@@ -226,6 +226,10 @@ messages! {
     SessionOnly,
     /// Settings, below "Favorites": save them encrypted.
     LocalDisk,
+    /// Settings: what happens to the clipboard when the source application closes.
+    KeepHeading,
+    KeepOn,
+    KeepOff,
     MenuUnpin,
     /// Give a favorite a name.
     MenuTitle,

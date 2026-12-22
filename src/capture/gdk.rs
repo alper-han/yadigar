@@ -2,12 +2,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 
 use super::{
-    CHUNK, Choice, GATE, MAX_ITEM, READ_TIMEOUT, Transfer, append, note_copy, note_secret,
+    CHUNK, Choice, GATE, MAX_ITEM, READ_TIMEOUT, SETTLE, Transfer, append, next_copy, note_copy,
+    note_secret,
 };
 use crate::backend::Backend;
 
@@ -15,6 +17,8 @@ use crate::backend::Backend;
 /// xclip answers any request with its data: read it all and check the value.
 const SECRET_HINT: &str = "x-kde-passwordManagerHint";
 const SECRET: &[u8] = b"secret";
+/// A living owner that takes longer keeps the clipboard.
+const OWNER_TIMEOUT: Duration = Duration::from_secs(2);
 
 async fn read_all(
     clipboard: &gdk::Clipboard,
@@ -40,6 +44,22 @@ async fn read_all(
     None
 }
 
+/// GDK reports a lost owner like a new one: without formats. When none follow,
+/// ask for some, which fails at once without an owner.
+async fn watch_owner(clipboard: gdk::Clipboard, copy: u64) {
+    glib::timeout_future(SETTLE).await;
+    if !crate::app::get().keeps_clipboard() {
+        return;
+    }
+    let any = clipboard.read_future(
+        &["TARGETS", "UTF8_STRING", "STRING"],
+        glib::Priority::DEFAULT,
+    );
+    if let Ok(Err(_)) = glib::future_with_timeout(OWNER_TIMEOUT, any).await {
+        crate::app::on_closed(copy);
+    }
+}
+
 pub fn start(display: &gdk::Display, backend: Backend) {
     let owner_epoch = Cell::new(None);
     // Never read a replacement selection with the previous owner's MIME policy.
@@ -49,6 +69,7 @@ pub fn start(display: &gdk::Display, backend: Backend) {
             task.abort();
         }
         if clipboard.is_local() {
+            next_copy();
             return;
         }
         let formats = clipboard.formats();
@@ -60,6 +81,8 @@ pub fn start(display: &gdk::Display, backend: Backend) {
             let epoch = GATE.epoch.load(Ordering::Acquire);
             if types.is_empty() {
                 owner_epoch.set(Some(epoch));
+                let closed = watch_owner(clipboard.clone(), next_copy());
+                pending.replace(Some(glib::spawn_future_local(closed)));
                 return;
             }
             if owner_epoch.get() != Some(epoch) {

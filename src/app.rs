@@ -35,6 +35,10 @@ pub struct App {
     pub theme: Rc<Theme>,
     ui: RefCell<Option<Rc<Ui>>>,
     keys: Keys,
+    /// Number and key of the last recorded copy.
+    last_copy: RefCell<Option<(u64, String)>>,
+    /// Number of the change that left the clipboard without an owner.
+    closed: Cell<u64>,
     /// Ends the time to undo a deletion.
     undo_timer: RefCell<Option<glib::SourceId>>,
     /// Ends a pause that lasts for a while.
@@ -93,6 +97,8 @@ pub fn startup(gtk_app: &gtk::Application, backend: Backend) {
         ui: RefCell::new(None),
         _hold: gtk_app.hold(),
         prune_timer: RefCell::default(),
+        last_copy: RefCell::default(),
+        closed: Cell::new(0),
         undo_timer: RefCell::default(),
         pause_timer: RefCell::default(),
     });
@@ -134,13 +140,32 @@ fn language(settings: &Settings) -> Lang {
 }
 
 /// New item from a monitor (main thread).
-pub fn on_captured(entry: Entry) {
+pub fn on_captured(entry: Entry, copy: u64) {
     let Some(app) = try_get() else {
         return;
     };
     app.cancel_pending();
+    // A large copy may arrive after a later small one.
+    let last = app.last_copy.borrow().as_ref().map_or(0, |(last, _)| *last);
+    if copy >= last {
+        app.last_copy.replace(Some((copy, entry.key.clone())));
+    }
     app.store.borrow_mut().ingest(entry);
     app.favorites_changed();
+    app.keep_copy();
+}
+
+/// The clipboard has no owner since change number `copy` (main thread).
+pub fn on_closed(copy: u64) {
+    if let Some(app) = try_get() {
+        app.closed.set(copy);
+        app.keep_copy();
+    }
+}
+
+/// Whether the latest change is the loss of the last recorded copy's owner.
+fn restores(closed: u64, last: u64, current: u64) -> bool {
+    closed == last + 1 && closed == current
 }
 
 impl App {
@@ -158,6 +183,39 @@ impl App {
 
     pub fn settings(&self) -> Settings {
         self.settings.borrow().clone()
+    }
+
+    pub fn keeps_clipboard(&self) -> bool {
+        self.settings.borrow().keep_clipboard
+    }
+
+    /// The last recorded copy, if its application closed and took it along.
+    fn lost_copy(&self) -> Option<Rc<Entry>> {
+        let last = self.last_copy.borrow();
+        let (copy, key) = last.as_ref()?;
+        (self.keeps_clipboard() && restores(self.closed.get(), *copy, capture::current_copy()))
+            .then(|| self.store.borrow().get(key).cloned())?
+    }
+
+    /// Offer a lost copy again. Its end may be known before its content is.
+    fn keep_copy(self: &Rc<Self>) {
+        let Some(entry) = self.lost_copy() else {
+            return;
+        };
+        if let Some(content) = entry.resident() {
+            actions::keep(&entry, content, self.backend);
+            return;
+        }
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let work = (*entry).clone();
+            let content = gio::spawn_blocking(move || work.content()).await;
+            if let Ok(Ok(content)) = content
+                && app.lost_copy().is_some_and(|lost| lost.key == entry.key)
+            {
+                actions::keep(&entry, &content, app.backend);
+            }
+        });
     }
 
     fn prune(&self) -> bool {
@@ -293,6 +351,11 @@ impl App {
     pub fn set_theme(&self, mode: ThemeMode) {
         self.update_setting("theme", mode.key(), |s| s.theme = mode);
         self.theme.apply(&self.settings());
+    }
+
+    pub fn set_keep_clipboard(&self, on: bool) {
+        let value = if on { "on" } else { "off" };
+        self.update_setting("keep_clipboard", value, |s| s.keep_clipboard = on);
     }
 
     pub fn set_session_only(&self, on: bool) {
@@ -652,4 +715,20 @@ pub fn command(command: crate::Command, line: &gio::ApplicationCommandLine) -> g
         }
     }
     glib::ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_last_recorded_copy_returns() {
+        assert!(restores(5, 4, 5));
+        // A secret, or a copy in private mode, came after the recorded one.
+        assert!(!restores(6, 4, 6));
+        // Another application copied something meanwhile.
+        assert!(!restores(5, 4, 6));
+        // The owner is still there.
+        assert!(!restores(3, 4, 4));
+    }
 }

@@ -110,10 +110,12 @@ If you use the AppImage, replace `yadigar` in these commands with the full path 
 
 Right-click an item for more actions, such as naming a favorite. **Clear** removes unstarred items without changing the system clipboard.
 
+Some apps take their copy with them when they close. To keep it, choose **Settings → When the source app closes → Keep the last copy**. A clipboard emptied on purpose comes back too.
+
 <details>
 <summary>Missing items or previews?</summary>
 
-- Run `yadigar status` to check recording. On some Wayland desktops, including GNOME, background capture may be limited. `focus-only` means Yadigar only sees changes while focused. It then can’t skip the next copy.
+- Run `yadigar status` to check recording. On some Wayland desktops, including GNOME, background capture may be limited. `focus-only` means Yadigar only sees changes while focused. It then can’t skip the next copy or keep the last one.
 - If the panel says **New copies aren’t being saved**, Yadigar lost its clipboard connection and is reconnecting. Items copied in the meantime are not added.
 - History holds up to 750 unstarred items or 512 MiB of memory. Temporary favorites have a separate limit of the same size. Items over 32 MiB are skipped. Large texts and uncompressed images (BMP, TIFF) are compressed without loss, in memory and on disk.
 - Video frames and audio waveforms require FFmpeg with `fd:` support.

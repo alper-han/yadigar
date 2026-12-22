@@ -66,6 +66,9 @@ catalog! {
     StarDisk => "Ajouter aux favoris";
     SessionOnly => "Cette session uniquement";
     LocalDisk => "Sur le disque (chiffrés)";
+    KeepHeading => "À la fermeture de l’application source";
+    KeepOn => "Conserver la dernière copie";
+    KeepOff => "Laisser le presse-papiers vide";
     MenuUnpin => "Retirer des favoris";
     MenuTitle => "Nom…";
     TitleHint => "Nom de ce favori";

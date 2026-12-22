@@ -3,9 +3,11 @@
 //! Runs on its own thread with its own Wayland connection. The selection that
 //! exists when the device is created is ignored; PRIMARY is never read.
 
-use std::io::{self, Read};
-use std::os::fd::AsFd;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,14 +18,17 @@ use wayland_client::protocol::{wl_registry, wl_seat};
 use wayland_client::{Connection, Dispatch, QueueHandle, event_created_child};
 use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_device_v1 as ext_device, ext_data_control_manager_v1 as ext_manager,
-    ext_data_control_offer_v1 as ext_offer,
+    ext_data_control_offer_v1 as ext_offer, ext_data_control_source_v1 as ext_source,
 };
 use wayland_protocols_wlr::data_control::v1::client::{
     zwlr_data_control_device_v1 as wlr_device, zwlr_data_control_manager_v1 as wlr_manager,
-    zwlr_data_control_offer_v1 as wlr_offer,
+    zwlr_data_control_offer_v1 as wlr_offer, zwlr_data_control_source_v1 as wlr_source,
 };
 
-use super::{CHUNK, Choice, MAX_ITEM, READ_TIMEOUT, Transfer, append, note_copy};
+use super::{
+    CHUNK, Choice, MAX_ITEM, READ_TIMEOUT, SETTLE, Transfer, append, next_copy, note_copy,
+};
+use crate::actions::Format;
 use crate::backend::Proto;
 
 /// Seconds between connection attempts; the last delay repeats.
@@ -42,6 +47,30 @@ fn set_failed(failed: bool) -> bool {
         glib::idle_add_once(|| crate::app::get().refresh());
     }
     changed
+}
+
+type Publish = Box<dyn Fn(Vec<Format>) -> bool + Send>;
+
+/// Offers formats through the current connection of the monitor.
+static PUBLISH: Mutex<Option<Publish>> = Mutex::new(None);
+
+fn set_publish(publish: Option<Publish>) {
+    *PUBLISH.lock().unwrap_or_else(PoisonError::into_inner) = publish;
+}
+
+/// Set the clipboard without a window: GDK can only do so with the focus.
+pub fn publish(formats: Vec<Format>) -> bool {
+    let publish = PUBLISH.lock().unwrap_or_else(PoisonError::into_inner);
+    publish.as_ref().is_some_and(|publish| publish(formats))
+}
+
+/// Withdraws `publish` when its connection ends.
+struct Published;
+
+impl Drop for Published {
+    fn drop(&mut self) {
+        set_publish(None);
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -106,6 +135,12 @@ impl State {
         };
         if let Some(old) = self.current.take() {
             old.destroy();
+        }
+        if self.armed {
+            let copy = next_copy();
+            if id.is_none() {
+                glib::timeout_add_once(SETTLE, move || crate::app::on_closed(copy));
+            }
         }
         let Some(offer) = offer else {
             return;
@@ -184,6 +219,31 @@ fn read_limited(
     None
 }
 
+/// Send one format to a pasting application, unless it stops reading.
+fn send(fd: OwnedFd, mut data: &[u8]) -> io::Result<()> {
+    rustix::fs::fcntl_setfl(&fd, rustix::fs::OFlags::NONBLOCK)?;
+    let mut pipe = File::from(fd);
+    let timeout = Timespec::try_from(READ_TIMEOUT).map_err(io::Error::other)?;
+    while !data.is_empty() {
+        match poll(&mut [PollFd::new(&pipe, PollFlags::OUT)], Some(&timeout)) {
+            Ok(0) => return Err(io::ErrorKind::TimedOut.into()),
+            Ok(_) => {}
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(e) => return Err(e.into()),
+        }
+        match pipe.write(data) {
+            Ok(n) => data = &data[n..],
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                ) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     fn event(
         _: &mut Self,
@@ -210,7 +270,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
 
 /// Dispatch impls for one data-control protocol; both share the same shape.
 macro_rules! data_control {
-    ($variant:ident, $manager_ty:ty, $manager:ident, $device_ty:ty, $device:ident, $offer_ty:ty, $offer:ident) => {
+    ($variant:ident, $manager_ty:ty, $manager:ident, $device_ty:ty, $device:ident, $offer_ty:ty, $offer:ident, $source_ty:ty, $source:ident) => {
         impl Dispatch<$manager_ty, ()> for State {
             fn event(
                 _: &mut Self,
@@ -234,6 +294,29 @@ macro_rules! data_control {
             ) {
                 if let $offer::Event::Offer { mime_type } = event {
                     state.offer_mime(OfferProxy::$variant(proxy.clone()), &mime_type);
+                }
+            }
+        }
+
+        impl Dispatch<$source_ty, Arc<Vec<Format>>> for State {
+            fn event(
+                _: &mut Self,
+                source: &$source_ty,
+                event: $source::Event,
+                formats: &Arc<Vec<Format>>,
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                match event {
+                    $source::Event::Send { mime_type, fd } => {
+                        let format = formats.iter().find(|(mime, _)| *mime == mime_type);
+                        if let Some((_, bytes)) = format {
+                            let bytes = bytes.clone();
+                            drop(gio::spawn_blocking(move || send(fd, &bytes)));
+                        }
+                    }
+                    $source::Event::Cancelled => source.destroy(),
+                    _ => {}
                 }
             }
         }
@@ -274,7 +357,9 @@ data_control!(
     ext_device::ExtDataControlDeviceV1,
     ext_device,
     ext_offer::ExtDataControlOfferV1,
-    ext_offer
+    ext_offer,
+    ext_source::ExtDataControlSourceV1,
+    ext_source
 );
 data_control!(
     Wlr,
@@ -283,25 +368,45 @@ data_control!(
     wlr_device::ZwlrDataControlDeviceV1,
     wlr_device,
     wlr_offer::ZwlrDataControlOfferV1,
-    wlr_offer
+    wlr_offer,
+    wlr_source::ZwlrDataControlSourceV1,
+    wlr_source
 );
+
+/// How to offer formats with one of the two managers.
+macro_rules! publisher {
+    ($manager:expr, $device:expr, $conn:expr, $qh:expr) => {{
+        let (manager, device, conn, qh) = ($manager, $device, $conn.clone(), $qh.clone());
+        Box::new(move |formats: Vec<Format>| {
+            let formats = Arc::new(formats);
+            let source = manager.create_data_source(&qh, formats.clone());
+            for (mime, _) in formats.iter() {
+                source.offer(mime.clone());
+            }
+            device.set_selection(Some(&source));
+            conn.flush().is_ok()
+        })
+    }};
+}
 
 fn run(proto: Proto, connected: impl FnOnce()) -> Result<(), Box<dyn std::error::Error>> {
     let conn = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<State>(&conn)?;
     let qh = queue.handle();
     let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=9, ())?;
-    match proto {
+    let publish: Publish = match proto {
         Proto::Ext => {
             let manager: ext_manager::ExtDataControlManagerV1 = globals.bind(&qh, 1..=1, ())?;
-            manager.get_data_device(&seat, &qh, ());
+            let device = manager.get_data_device(&seat, &qh, ());
+            publisher!(manager, device, conn, qh)
         }
         Proto::Wlr => {
             // Version 1 never reports PRIMARY.
             let manager: wlr_manager::ZwlrDataControlManagerV1 = globals.bind(&qh, 1..=1, ())?;
-            manager.get_data_device(&seat, &qh, ());
+            let device = manager.get_data_device(&seat, &qh, ());
+            publisher!(manager, device, conn, qh)
         }
-    }
+    };
     let mut state = State {
         conn: conn.clone(),
         pending: None,
@@ -310,7 +415,11 @@ fn run(proto: Proto, connected: impl FnOnce()) -> Result<(), Box<dyn std::error:
         finished: false,
     };
     queue.roundtrip(&mut state)?;
+    // Something may have been copied while there was no connection.
+    next_copy();
     state.armed = true;
+    let _published = Published;
+    set_publish(Some(publish));
     connected();
     while !state.finished {
         queue.blocking_dispatch(&mut state)?;
@@ -352,6 +461,20 @@ pub fn start(proto: Proto) {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn a_paste_gets_all_data_or_an_end() {
+        let data: Vec<u8> = (0..300_000).map(|i| (i % 251) as u8).collect();
+        let (mut read, write) = io::pipe().unwrap();
+        let copy = data.clone();
+        let sender = thread::spawn(move || send(write.into(), &copy));
+        let mut got = Vec::new();
+        read.read_to_end(&mut got).unwrap();
+        assert!(got == data && sender.join().unwrap().is_ok());
+        let (read, write) = io::pipe().unwrap();
+        drop(read);
+        assert!(send(write.into(), &data).is_err());
+    }
 
     #[test]
     fn partial_or_late_transfers_are_not_published() {

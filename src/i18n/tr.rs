@@ -66,6 +66,9 @@ catalog! {
     StarDisk => "Favorilere ekle";
     SessionOnly => "Yalnızca bu oturum";
     LocalDisk => "Diskte (şifreli)";
+    KeepHeading => "Kaynak uygulama kapanınca";
+    KeepOn => "Son kopyayı koru";
+    KeepOff => "Panoyu boş bırak";
     MenuUnpin => "Favorilerden çıkar";
     MenuTitle => "Ad ver…";
     TitleHint => "Bu favoriye bir ad ver";

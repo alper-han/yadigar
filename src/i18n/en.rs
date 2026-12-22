@@ -66,6 +66,9 @@ catalog! {
     StarDisk => "Add to favorites";
     SessionOnly => "This session only";
     LocalDisk => "On disk (encrypted)";
+    KeepHeading => "When the source app closes";
+    KeepOn => "Keep the last copy";
+    KeepOff => "Leave the clipboard empty";
     MenuUnpin => "Remove from favorites";
     MenuTitle => "Name…";
     TitleHint => "Name this favorite";

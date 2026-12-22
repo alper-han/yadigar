@@ -5,7 +5,8 @@ mod x11;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 
-use crate::capture::OWN_OFFER;
+use crate::backend::Backend;
+use crate::capture::{OWN_OFFER, wayland};
 use crate::classify::{self, Kind};
 use crate::normalize::{GNOME_FILES, PLAIN_UTF8, uri_list_entries};
 use crate::store::{Content, Entry};
@@ -42,7 +43,8 @@ fn gnome_copy(data: &[u8]) -> Option<String> {
     Some(out)
 }
 
-type Format = (String, glib::Bytes);
+/// A MIME type and what to send for it.
+pub type Format = (String, glib::Bytes);
 
 /// GDK's locale-dependent string serializer can escape non-ASCII characters
 /// for clients requesting bare text/plain. Publish the same UTF-8 bytes for both.
@@ -81,12 +83,15 @@ fn formats(entry: &Entry, content: &Content, mode: CopyMode) -> Option<Vec<Forma
     Some(formats)
 }
 
+/// Marks an offer as ours, so that only this one is ignored.
+fn own_offer() -> Format {
+    (OWN_OFFER.to_owned(), glib::Bytes::from_static(b"1"))
+}
+
 fn publish(formats: impl IntoIterator<Item = Format>) -> bool {
-    // Ignore exactly this offer, not other applications copying the same text.
-    let own = (OWN_OFFER.to_owned(), glib::Bytes::from_static(b"1"));
     let offers: Vec<_> = formats
         .into_iter()
-        .chain([own])
+        .chain([own_offer()])
         .map(|(mime, bytes)| x11::offer(&mime, &bytes))
         .collect();
     let provider = gdk::ContentProvider::new_union(&offers);
@@ -95,6 +100,20 @@ fn publish(formats: impl IntoIterator<Item = Format>) -> bool {
 
 pub fn copy(entry: &Entry, content: &Content, mode: CopyMode) -> bool {
     formats(entry, content, mode).is_some_and(publish)
+}
+
+/// Take over a copy with everything it had to offer. The panel may be closed.
+pub fn keep(entry: &Entry, content: &Content, backend: Backend) -> bool {
+    let Some(mut formats) = formats(entry, content, CopyMode::Formatted) else {
+        return false;
+    };
+    match backend {
+        Backend::Wayland(_) => {
+            formats.push(own_offer());
+            wayland::publish(formats)
+        }
+        Backend::X11 | Backend::FocusOnly => publish(formats),
+    }
 }
 
 pub fn copy_text(bytes: &glib::Bytes) -> bool {

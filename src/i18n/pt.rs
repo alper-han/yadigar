@@ -66,6 +66,9 @@ catalog! {
     StarDisk => "Adicionar aos favoritos";
     SessionOnly => "Somente nesta sessão";
     LocalDisk => "No disco (criptografados)";
+    KeepHeading => "Quando o aplicativo de origem fechar";
+    KeepOn => "Manter a última cópia";
+    KeepOff => "Deixar a área de transferência vazia";
     MenuUnpin => "Remover dos favoritos";
     MenuTitle => "Nome…";
     TitleHint => "Nome deste favorito";

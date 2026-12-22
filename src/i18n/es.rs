@@ -66,6 +66,9 @@ catalog! {
     StarDisk => "Añadir a favoritos";
     SessionOnly => "Solo esta sesión";
     LocalDisk => "En el disco (cifrados)";
+    KeepHeading => "Al cerrarse la aplicación de origen";
+    KeepOn => "Conservar la última copia";
+    KeepOff => "Dejar el portapapeles vacío";
     MenuUnpin => "Quitar de favoritos";
     MenuTitle => "Nombre…";
     TitleHint => "Nombre de este favorito";
