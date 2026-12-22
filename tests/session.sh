@@ -175,6 +175,7 @@ wl_visible() {
   read -r w h < <(sed -n '2p;2q' "$HOME/frame")
   [[ $(od -An -j "$(( $(stat -c%s "$HOME/frame") - 3*(w*h/2-w/2) ))" -N3 -tu1 "$HOME/frame") =~ [1-9] ]]
 }
+shot() { grim "$E2E_OUT/$1.png"; }
 panel_ready() {
   if [[ -n ${DISPLAY:-} ]]; then
     wait_until visible x_visible
@@ -189,6 +190,7 @@ hidden() {
   elif wl_visible; then return 1; fi
 }
 show() { yd --client show; panel_ready; }
+hide() { yd hide; wait_until hidden hidden; }
 cm() {
   local display=${input_display:?}
   [[ $display =~ ^:[0-9]+$ && $HOME == "$TEST_ROOT/home" ]] || fail 'missing isolated input display'

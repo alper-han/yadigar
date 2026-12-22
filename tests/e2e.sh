@@ -7,7 +7,6 @@ isolate wayland "$@"
 
 start_sway
 
-shot() { grim "$E2E_OUT/$1.png"; }
 changed() { grim "$HOME/after.png" && ! cmp -s "$HOME/before.png" "$HOME/after.png"; }
 transition() {
   grim "$HOME/before.png"
@@ -25,6 +24,14 @@ color_is() {
     wave) ((red > 150 && blue > 200 && blue > green));;
   esac
 }
+nothing_shown() {
+  local rgb
+  shot "$1"
+  read -ra rgb < <(center_rgb "$1")
+  (( rgb[0] + rgb[1] + rgb[2] == 0 )) || fail "$2"
+}
+# For an item without a target or formatting, as in the Images tab.
+star_image() { show; menu; key Down; key Down; transition key Return; }
 center_rgb() {
   ffmpeg -loglevel error -i "$E2E_OUT/$1.png" -vf 'crop=12:12,scale=1:1' -frames:v 1 -pix_fmt rgb24 -f rawvideo - | od -An -tu1
 }
@@ -70,9 +77,7 @@ shot 1-texts
 key Return
 copied 'Enter copies HTML as plain text' 'x y'
 wait_until dismissed hidden
-shot 2-after-copy
-read -r r g b < <(center_rgb 2-after-copy)
-(( r+g+b == 0 )) || fail 'panel still visible after copy'
+nothing_shown 2-after-copy 'panel still visible after copy'
 pass 'copy closes panel'
 status_is 'own offer is not recorded' 'texts=2 images=1'
 wl-copy 'x y'
@@ -121,9 +126,8 @@ show; key space; wait_until audio color_is 9-audio wave
 pass 'FFmpeg renders the synthetic audio waveform'
 yd clear
 status_is 'clear preserves favorites' 'texts=0 images=0 links=1 files=0 favorites=1'
-key Escape; wait_until dismissed hidden; shot 10-after-clear
-read -r r g b < <(center_rgb 10-after-clear)
-(( r+g+b == 0 )) || fail 'stale preview left open after clear'
+key Escape; wait_until dismissed hidden
+nothing_shown 10-after-clear 'stale preview left open after clear'
 pass 'clearing closes a removed preview'
 
 printf '[yadigar]\ntheme=light\nretention=15\nlanguage=en\n' >"$HOME/.config/yadigar/config.ini"
@@ -137,9 +141,8 @@ show; transition key space; shot 12-preview-start
 transition key End; shot 13-preview-end
 if cmp -s "$E2E_OUT/12-preview-start.png" "$E2E_OUT/13-preview-end.png"; then fail 'preview did not scroll'; fi
 pass 'keyboard scrolls long previews'
-transition key Escape; menu; yd clear; status_is cleared texts=0; key Escape; wait_until dismissed hidden; shot 14-after-clear
-read -r r g b < <(center_rgb 14-after-clear)
-(( r+g+b == 0 )) || fail 'stale menu left open after clear'
+transition key Escape; menu; yd clear; status_is cleared texts=0; key Escape; wait_until dismissed hidden
+nothing_shown 14-after-clear 'stale menu left open after clear'
 pass 'clearing closes a removed menu'
 idle_sample 'Wayland hidden after previews and clear'
 
@@ -165,7 +168,7 @@ status_is 'saved link restored' 'links=1 files=0 favorites=1'
 ffmpeg -loglevel error -f lavfi -i color=c=blue:s=800x600 -frames:v 1 "$HOME/large.bmp"
 wl-copy --type image/bmp <"$HOME/large.bmp"
 status_is 'large image captured' 'images=1'
-show; menu; key Down; key Down; key Return
+star_image
 status_is 'large image pinned' 'favorites=2'
 stop_daemon
 start_daemon
@@ -173,7 +176,9 @@ status_is 'large favorite indexed' 'images=1 links=1 files=0 favorites=2'
 show; key space; wait_until deferred color_is 16-deferred blue
 key Return
 wait_until reload bytes_is "$HOME/large.bmp" --type image/bmp
-show; menu; key Down; key Down; key Return
+# The original owner still offers the same bytes: also wait for our copy.
+wait_until dismissed hidden
+star_image
 status_is 'unstar keeps session image' 'images=1 links=1 files=0 favorites=1'
 key Return
 wait_until unstar bytes_is "$HOME/large.bmp" --type image/bmp

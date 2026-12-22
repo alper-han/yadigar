@@ -80,7 +80,7 @@ star() {
   fi
   key Down; key Down; key Down; key Return
   status_is pinned "favorites=$1"
-  yd hide; wait_until hidden hidden
+  hide
 }
 printf 'hızlı örnek' >selected
 offer_file selected; status_is control texts=1
