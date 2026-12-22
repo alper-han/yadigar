@@ -15,6 +15,18 @@ pub enum CopyMode {
     Default,
     Formatted,
     Path,
+    /// Links without tracking parameters.
+    Clean,
+    OneLine,
+    /// Indented.
+    Json,
+}
+
+impl CopyMode {
+    /// Whether the text must be made first, by `transform::apply`.
+    pub fn transforms(self) -> bool {
+        matches!(self, Self::Clean | Self::OneLine | Self::Json)
+    }
 }
 
 /// A GNOME file offer must not discard non-file URIs or replay a cut.
@@ -30,17 +42,16 @@ fn gnome_copy(data: &[u8]) -> Option<String> {
     Some(out)
 }
 
-fn provider(entry: &Entry, content: &Content, mode: CopyMode) -> Option<gdk::ContentProvider> {
-    use gdk::ContentProvider as Provider;
-    let original = || x11::offer(&entry.mime, &content.data);
-    // GDK's locale-dependent string serializer can escape non-ASCII characters
-    // for clients requesting bare text/plain. Publish the same UTF-8 bytes for both.
-    let text = |bytes: &glib::Bytes| {
-        [
-            x11::offer(PLAIN_UTF8, bytes),
-            x11::offer("text/plain", bytes),
-        ]
-    };
+type Format = (String, glib::Bytes);
+
+/// GDK's locale-dependent string serializer can escape non-ASCII characters
+/// for clients requesting bare text/plain. Publish the same UTF-8 bytes for both.
+fn text(bytes: &glib::Bytes) -> [Format; 2] {
+    [PLAIN_UTF8, "text/plain"].map(|mime| (mime.to_owned(), bytes.clone()))
+}
+
+fn formats(entry: &Entry, content: &Content, mode: CopyMode) -> Option<Vec<Format>> {
+    let original = || (entry.mime.clone(), content.data.clone());
     let mut formats = Vec::with_capacity(5);
     if mode == CopyMode::Path {
         let paths = classify::uri_text(&content.data, true)?;
@@ -50,14 +61,11 @@ fn provider(entry: &Entry, content: &Content, mode: CopyMode) -> Option<gdk::Con
     } else {
         if entry.mime == "text/uri-list" {
             if let Some(gnome) = gnome_copy(&content.data) {
-                formats.push(Provider::for_bytes(
-                    GNOME_FILES,
-                    &glib::Bytes::from_owned(gnome),
-                ));
+                formats.push((GNOME_FILES.to_owned(), glib::Bytes::from_owned(gnome)));
             }
             formats.push(original());
         } else if mode == CopyMode::Formatted && entry.summary.html {
-            formats.push(x11::offer("text/html", &content.formatted()));
+            formats.push(("text/html".to_owned(), content.formatted()));
         }
         if entry.mime == PLAIN_UTF8 {
             formats.extend(text(&content.data));
@@ -70,20 +78,27 @@ fn provider(entry: &Entry, content: &Content, mode: CopyMode) -> Option<gdk::Con
             }
         }
     }
+    Some(formats)
+}
+
+fn publish(formats: impl IntoIterator<Item = Format>) -> bool {
     // Ignore exactly this offer, not other applications copying the same text.
-    formats.push(Provider::for_bytes(
-        OWN_OFFER,
-        &glib::Bytes::from_static(b"1"),
-    ));
-    Some(Provider::new_union(&formats))
+    let own = (OWN_OFFER.to_owned(), glib::Bytes::from_static(b"1"));
+    let offers: Vec<_> = formats
+        .into_iter()
+        .chain([own])
+        .map(|(mime, bytes)| x11::offer(&mime, &bytes))
+        .collect();
+    let provider = gdk::ContentProvider::new_union(&offers);
+    gdk::Display::default().is_some_and(|d| d.clipboard().set_content(Some(&provider)).is_ok())
 }
 
 pub fn copy(entry: &Entry, content: &Content, mode: CopyMode) -> bool {
-    let Some(display) = gdk::Display::default() else {
-        return false;
-    };
-    provider(entry, content, mode)
-        .is_some_and(|p| display.clipboard().set_content(Some(&p)).is_ok())
+    formats(entry, content, mode).is_some_and(publish)
+}
+
+pub fn copy_text(bytes: &glib::Bytes) -> bool {
+    publish(text(bytes))
 }
 
 pub fn open(entry: &Entry, content: &Content) -> bool {

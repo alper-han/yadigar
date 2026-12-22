@@ -8,9 +8,11 @@ use gtk::glib;
 use memchr::memmem::Finder;
 use sha2::{Digest, Sha256};
 
-use crate::classify::{DESCRIBE_BYTES, Detail, Summary, describe, describe_prefix};
+use crate::actions::CopyMode;
+use crate::classify::{DESCRIBE_BYTES, Detail, Kind, Summary, describe, describe_prefix, is_json};
 use crate::i18n::{Lang, without_isolates};
 use crate::normalize::{MAX_ITEM, PLAIN_UTF8, normalize};
+use crate::transform::without_tracking;
 use crate::vault::{Keeper, Vault, hex};
 
 const SEARCH_BYTES: usize = 4096;
@@ -162,6 +164,39 @@ impl Entry {
         match &self.source {
             Source::Memory(content) => Some(content),
             Source::Deferred { .. } => None,
+        }
+    }
+
+    /// Other ways to copy this item, judged by its summary and sample.
+    pub fn copy_modes(&self) -> Vec<CopyMode> {
+        let summary = &self.summary;
+        let mut modes = Vec::new();
+        let target = summary.target.as_deref();
+        if summary.kind == Kind::Url && target.and_then(without_tracking).is_some() {
+            modes.push(CopyMode::Clean);
+        }
+        let several = matches!(summary.detail,
+            Detail::Lines { lines, .. } | Detail::LinesSize { lines, .. } if lines > 1);
+        if several && matches!(summary.kind, Kind::Text | Kind::Code | Kind::Html) {
+            modes.push(CopyMode::OneLine);
+        }
+        if self.mime == PLAIN_UTF8 && self.may_be_json() {
+            modes.push(CopyMode::Json);
+        }
+        modes
+    }
+
+    /// Only the start of a long text is judged.
+    fn may_be_json(&self) -> bool {
+        let sample = self.sample();
+        if sample.len() == self.plain_len().unwrap_or_else(|| self.size()) {
+            return std::str::from_utf8(sample).is_ok_and(is_json);
+        }
+        let mut signs = sample.iter().filter(|b| !b.is_ascii_whitespace());
+        match (signs.next(), signs.next()) {
+            (Some(b'{'), Some(b'"')) => true,
+            (Some(b'['), Some(next)) => next.is_ascii_digit() || b"{[\"-tfn".contains(next),
+            _ => false,
         }
     }
 
@@ -511,7 +546,6 @@ pub fn make_rich_entry(mime: &str, data: Vec<u8>, html: Vec<u8>, stamp_ms: i64) 
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::classify::Kind;
 
     #[test]
     fn item_keys_never_change() {
@@ -555,6 +589,34 @@ pub(super) mod tests {
         for mime in ["image/png", "image/jpeg", "image/webp", "image/gif"] {
             assert!(!source(mime, &vec![7; PACK_BYTES]));
         }
+    }
+
+    #[test]
+    fn other_ways_to_copy_fit_the_item() {
+        use CopyMode::{Clean, Json, OneLine};
+        let modes = |mime: &str, data: &str| {
+            let entry = make_entry(mime, data.as_bytes().to_vec(), 1).unwrap();
+            entry.copy_modes()
+        };
+        let long = "1, ".repeat(SEARCH_BYTES);
+        for (text, expected) in [
+            ("https://example.org/?utm_source=a", &[Clean][..]),
+            ("https://example.org/?q=a", &[]),
+            ("one line", &[]),
+            ("two\nlines", &[OneLine]),
+            ("{\"a\": 1}", &[Json]),
+            ("[1,\n2]", &[OneLine, Json]),
+            ("[1,\n2", &[OneLine]),
+            (&format!("[{long}1]"), &[Json]),
+            (&format!("[x{long}"), &[]),
+        ] {
+            assert_eq!(modes(PLAIN_UTF8, text), expected, "{text:.40}");
+        }
+        assert_eq!(modes("text/html", "<p>two</p><p>lines</p>"), [OneLine]);
+        let links = "https://a.org/?gclid=1\r\nhttps://b.org/\r\n";
+        assert_eq!(modes("text/uri-list", links), [Clean]);
+        assert!(modes("text/uri-list", "file:///a?utm_a=1\r\n").is_empty());
+        assert!(modes("image/png", "{\"a\": 1}").is_empty());
     }
 
     #[test]

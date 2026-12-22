@@ -6,6 +6,7 @@ A clipboard manager for Wayland and X11, built with Rust and GTK 4. Search your 
 
 - Search across text, images, links, files and favorites.
 - Copy plain text by default, or choose **Copy formatted** to keep HTML when available.
+- Copy links without tracking codes, several lines as one, or JSON neatly indented.
 - Preview code, images and media, generate QR codes, or copy file paths.
 - Use it in 12 languages: English, Türkçe, العربية, বাংলা, Español, Français, हिन्दी, Bahasa Indonesia, Português (Brasil), Русский, اردو and 简体中文.
 - Follow your desktop’s language and theme, or choose your own, and set how long to keep history.

@@ -52,6 +52,9 @@ catalog! {
     Close => "Fechar";
     MenuPreview => "Visualizar";
     MenuFormatted => "Copiar com formatação";
+    MenuClean => "Copiar sem rastreamento";
+    MenuOneLine => "Copiar em uma linha";
+    MenuJson => "Copiar como JSON organizado";
     MenuBrowser => "Abrir no navegador";
     ItemMenu => "Menu do item";
     ClearSearch => "Limpar pesquisa";

@@ -403,12 +403,12 @@ fn email(s: &str) -> Option<(String, String)> {
         .then(|| (addr.to_owned(), mailto(addr)))
 }
 
-fn split_url(url: &str) -> (&str, &str) {
+pub fn split_url(url: &str) -> (&str, &str) {
     let rest = url.split_once(':').map_or(url, |(_, r)| r);
     authority_and_path(rest)
 }
 
-fn url_host(netloc: &str) -> &str {
+pub fn url_host(netloc: &str) -> &str {
     let host = netloc.rsplit('@').next().unwrap_or("");
     match host.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or(""),
@@ -425,7 +425,7 @@ fn url_detail(url: &str) -> String {
     ))
 }
 
-fn web_target(url: &str) -> Option<String> {
+pub fn web_target(url: &str) -> Option<String> {
     let (scheme, _) = url.split_once("://")?;
     ((scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
         && no_space(url)
@@ -1118,7 +1118,7 @@ impl Json<'_> {
 }
 
 /// Non-empty JSON object or array.
-fn is_json(text: &str) -> bool {
+pub fn is_json(text: &str) -> bool {
     let s = text.trim();
     if !s.starts_with(['{', '[']) || !s.ends_with(['}', ']']) {
         return false;

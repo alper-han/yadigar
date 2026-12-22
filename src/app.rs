@@ -15,6 +15,7 @@ use crate::config::{self, Pause, Settings, ThemeMode};
 use crate::i18n::{self, Lang};
 use crate::store::{Content, Entry, Store};
 use crate::theme::Theme;
+use crate::transform;
 use crate::ui::Ui;
 use keys::Keys;
 
@@ -423,14 +424,27 @@ impl App {
     }
 
     pub fn copy(self: &Rc<Self>, key: &str, mode: CopyMode) -> bool {
+        if mode.transforms() {
+            return self.with_entry(
+                key,
+                |_| None,
+                move |entry| {
+                    let text = transform::apply(entry, &entry.content()?, mode);
+                    let text = text.ok_or(std::io::ErrorKind::InvalidData)?;
+                    Ok(glib::Bytes::from_owned(text))
+                },
+                |app, entry, text| actions::copy_text(&text) && app.copied(entry),
+            );
+        }
         self.with_content(key, move |app, entry, content| {
-            if !actions::copy(entry, &content, mode) {
-                return false;
-            }
-            app.store.borrow_mut().touch(&entry.key, capture::now_ms());
-            app.hide();
-            true
+            actions::copy(entry, &content, mode) && app.copied(entry)
         })
+    }
+
+    fn copied(&self, entry: &Entry) -> bool {
+        self.store.borrow_mut().touch(&entry.key, capture::now_ms());
+        self.hide();
+        true
     }
 
     pub fn open(self: &Rc<Self>, key: &str) -> bool {

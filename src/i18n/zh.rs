@@ -52,6 +52,9 @@ catalog! {
     Close => "关闭";
     MenuPreview => "预览";
     MenuFormatted => "带格式复制";
+    MenuClean => "复制（去除跟踪参数）";
+    MenuOneLine => "复制为一行";
+    MenuJson => "复制为格式化的 JSON";
     MenuBrowser => "在浏览器中打开";
     ItemMenu => "条目菜单";
     ClearSearch => "清除搜索";

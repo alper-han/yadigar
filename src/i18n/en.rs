@@ -52,6 +52,9 @@ catalog! {
     Close => "Close";
     MenuPreview => "Preview";
     MenuFormatted => "Copy formatted";
+    MenuClean => "Copy without tracking";
+    MenuOneLine => "Copy as one line";
+    MenuJson => "Copy as tidy JSON";
     MenuBrowser => "Open in browser";
     ItemMenu => "Item menu";
     ClearSearch => "Clear search";

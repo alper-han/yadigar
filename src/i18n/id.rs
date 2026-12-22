@@ -52,6 +52,9 @@ catalog! {
     Close => "Tutup";
     MenuPreview => "Pratinjau";
     MenuFormatted => "Salin beserta format";
+    MenuClean => "Salin tanpa pelacak";
+    MenuOneLine => "Salin dalam satu baris";
+    MenuJson => "Salin sebagai JSON rapi";
     MenuBrowser => "Buka di browser";
     ItemMenu => "Menu item";
     ClearSearch => "Bersihkan pencarian";

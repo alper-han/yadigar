@@ -52,6 +52,9 @@ catalog! {
     Close => "Закрыть";
     MenuPreview => "Просмотр";
     MenuFormatted => "Копировать с форматированием";
+    MenuClean => "Копировать без отслеживания";
+    MenuOneLine => "Копировать одной строкой";
+    MenuJson => "Копировать как JSON с отступами";
     MenuBrowser => "Открыть в браузере";
     ItemMenu => "Меню элемента";
     ClearSearch => "Очистить поиск";

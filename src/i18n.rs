@@ -200,6 +200,12 @@ messages! {
     MenuPreview,
     /// Copy with bold, links and so on, not as plain text.
     MenuFormatted,
+    /// Copy a link without the parameters that track visitors.
+    MenuClean,
+    /// Copy a text of several lines as one line.
+    MenuOneLine,
+    /// Copy JSON with line breaks and indentation.
+    MenuJson,
     MenuBrowser,
     /// Name of the "…" button that opens the item menu.
     ItemMenu,

@@ -308,7 +308,30 @@ for quit in stop_daemon terminate; do
   wl-copy --type image/png <"$HOME/noise.png"
   status_is 'huge image captured again' 'images=1'
 done
+
+# The third row of the item menu, for items that have another way to be copied.
+copy_other() { show; menu; key Down; key Down; shot "18-$1"; key Return; }
+open_tab 2
+wl-copy 'https://example.org/a?utm_source=x&id=7#s'; status_is 'link with tracking' links=2
+copy_other clean
+copied 'link copied without tracking' 'https://example.org/a?id=7#s'
+wait_until dismissed hidden
 open_tab 0
+printf 'first \n\n  second' | wl-copy; status_is 'several lines' texts=2
+copy_other one-line
+copied 'lines copied as one' 'first second'
+wait_until dismissed hidden
+wl-copy '{"b":[1.0],"a":{}}'; status_is JSON texts=3
+copy_other json
+copied 'JSON copied with indentation' '{
+  "b": [
+    1.0
+  ],
+  "a": {}
+}'
+wait_until dismissed hidden
+status_is 'other copies are not recorded' texts=3
+yd clear
 stop_daemon
 
 # The monitor has its own connection. Losing only that one must be visible and temporary.

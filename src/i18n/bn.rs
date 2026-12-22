@@ -52,6 +52,9 @@ catalog! {
     Close => "বন্ধ করুন";
     MenuPreview => "প্রিভিউ দেখুন";
     MenuFormatted => "ফরম্যাটিংসহ কপি করুন";
+    MenuClean => "ট্র্যাকিং ছাড়া কপি করুন";
+    MenuOneLine => "এক লাইনে কপি করুন";
+    MenuJson => "গোছানো JSON হিসেবে কপি করুন";
     MenuBrowser => "ব্রাউজারে খুলুন";
     ItemMenu => "আইটেমের মেনু";
     ClearSearch => "অনুসন্ধান মুছুন";

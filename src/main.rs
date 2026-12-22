@@ -15,6 +15,7 @@ mod normalize;
 mod preview;
 mod store;
 mod theme;
+mod transform;
 mod ui;
 mod vault;
 

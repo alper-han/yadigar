@@ -52,6 +52,9 @@ catalog! {
     Close => "Fermer";
     MenuPreview => "Aperçu";
     MenuFormatted => "Copier avec la mise en forme";
+    MenuClean => "Copier sans pistage";
+    MenuOneLine => "Copier sur une seule ligne";
+    MenuJson => "Copier en JSON indenté";
     MenuBrowser => "Ouvrir dans le navigateur";
     ItemMenu => "Menu de l’élément";
     ClearSearch => "Effacer la recherche";

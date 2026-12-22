@@ -80,6 +80,20 @@ pub fn fill_item(panel: &Rc<Panel>, column: &gtk::Box, entry: &Entry) -> Vec<gtk
             p.copy(k, CopyMode::Formatted)
         }));
     }
+    for mode in entry.copy_modes() {
+        match mode {
+            CopyMode::Clean => {
+                actions.push(("link", Msg::MenuClean, |p, k| p.copy(k, CopyMode::Clean)))
+            }
+            CopyMode::OneLine => actions.push(("notes", Msg::MenuOneLine, |p, k| {
+                p.copy(k, CopyMode::OneLine)
+            })),
+            CopyMode::Json => {
+                actions.push(("code", Msg::MenuJson, |p, k| p.copy(k, CopyMode::Json)))
+            }
+            _ => {}
+        }
+    }
     match kind {
         Kind::Url if entry.summary.target.is_some() => {
             actions.push(("open_in_new", Msg::MenuBrowser, |p, k| p.open(k)))

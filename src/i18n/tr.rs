@@ -52,6 +52,9 @@ catalog! {
     Close => "Kapat";
     MenuPreview => "Önizle";
     MenuFormatted => "Biçimli kopyala";
+    MenuClean => "Takip kodu olmadan kopyala";
+    MenuOneLine => "Tek satır olarak kopyala";
+    MenuJson => "Düzenli JSON olarak kopyala";
     MenuBrowser => "Tarayıcıda aç";
     ItemMenu => "Öğe menüsü";
     ClearSearch => "Aramayı temizle";

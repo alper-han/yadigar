@@ -52,6 +52,9 @@ catalog! {
     Close => "إغلاق";
     MenuPreview => "معاينة";
     MenuFormatted => "نسخ مع التنسيق";
+    MenuClean => "نسخ بدون رموز التتبع";
+    MenuOneLine => "نسخ في سطر واحد";
+    MenuJson => "نسخ بتنسيق JSON مرتب";
     MenuBrowser => "فتح في المتصفح";
     ItemMenu => "قائمة العنصر";
     ClearSearch => "مسح البحث";
