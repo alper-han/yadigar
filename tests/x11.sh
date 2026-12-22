@@ -114,10 +114,13 @@ copied 'selection stays on the same entry' 'keep this ıİçş'
 copied 'X11 bare text/plain preserves Unicode' 'keep this ıİçş' -target text/plain
 wait_until dismissed hidden
 pass 'copy dismisses panel'
+show; sleep .3; xwd -silent -id "$win" >"$HOME/base"
 python3 "$test_dir/xwindows.py" secret &
 owner_pid=$!
-sleep .5
+wait_until 'secret notice' menu_visible
+shot x11-6-secret.png
 status_is 'a copy marked as secret is not recorded' 'texts=2'
+hide
 kill "$owner_pid"; wait "$owner_pid" || :
 owner_pid=''
 yd clear

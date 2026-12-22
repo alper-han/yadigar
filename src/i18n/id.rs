@@ -63,6 +63,7 @@ catalog! {
     EmptyFavorites => "Item berbintang akan tersimpan di sini";
     EmptyPrivate => "Mode privat aktif, tidak ada yang dicatat";
     CaptureLost => "Yang Anda salin saat ini tidak tersimpan. Menyambungkan kembali…";
+    SecretSkipped => "Salinan terakhir ditandai sebagai rahasia, jadi tidak disimpan";
     KeyAbsent => "Perlindungan dasar: ring kunci tidak ditemukan";
     KeyLocked => "Perlindungan dasar: ring kunci terkunci atau tidak tersedia";
     KeyHidden => "Beberapa favorit tetap tersembunyi sampai ring kunci tersedia";

@@ -63,6 +63,7 @@ catalog! {
     EmptyFavorites => "Starred items stay here";
     EmptyPrivate => "Private mode is on; nothing is recorded";
     CaptureLost => "New copies aren’t being saved. Reconnecting…";
+    SecretSkipped => "The last copy was marked as secret, so it wasn’t saved";
     KeyAbsent => "Basic protection: no keyring found";
     KeyLocked => "Basic protection: the keyring is locked or unavailable";
     KeyHidden => "Some favorites stay hidden until the keyring is available";

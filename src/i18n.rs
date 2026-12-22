@@ -218,6 +218,8 @@ messages! {
     EmptyPrivate,
     /// Notice: copied items are not being recorded at the moment.
     CaptureLost,
+    /// Notice: a password manager asked not to record its last copy.
+    SecretSkipped,
     /// Notices on the favorites tab. The keyring is the desktop's service for
     /// passwords and keys (GNOME Keyring, KWallet). Without it favorites are
     /// encrypted too, but with a key kept in a plain file: basic protection.

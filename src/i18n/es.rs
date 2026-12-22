@@ -63,6 +63,7 @@ catalog! {
     EmptyFavorites => "Los elementos con estrella se quedan aquí";
     EmptyPrivate => "El modo privado está activado; no se registra nada";
     CaptureLost => "Lo que copias ahora no se está guardando. Reconectando…";
+    SecretSkipped => "Lo último que copiaste estaba marcado como secreto y no se guardó";
     KeyAbsent => "Protección básica: no se encontró ningún depósito de claves";
     KeyLocked => "Protección básica: el depósito de claves está bloqueado o no está disponible";
     KeyHidden => "Algunos favoritos seguirán ocultos hasta que el depósito de claves esté disponible";

@@ -63,6 +63,7 @@ catalog! {
     EmptyFavorites => "Les éléments marqués d’une étoile restent ici";
     EmptyPrivate => "Le mode privé est activé, rien n’est enregistré";
     CaptureLost => "Ce que vous copiez n’est pas enregistré pour l’instant. Reconnexion…";
+    SecretSkipped => "Votre dernière copie, marquée comme secrète, n’a pas été enregistrée";
     KeyAbsent => "Protection de base\u{a0}: aucun trousseau de clés trouvé";
     KeyLocked => "Protection de base\u{a0}: le trousseau de clés est verrouillé ou indisponible";
     KeyHidden => "Certains favoris restent masqués tant que le trousseau de clés n’est pas disponible";

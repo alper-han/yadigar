@@ -63,6 +63,7 @@ catalog! {
     EmptyFavorites => "Yıldızladığın kayıtlar burada kalır";
     EmptyPrivate => "Gizli mod açık, geçmiş kaydedilmiyor";
     CaptureLost => "Yeni kopyaladıkların kaydedilmiyor. Yeniden bağlanılıyor…";
+    SecretSkipped => "Son kopyaladığın öğe gizli olarak işaretliydi, kaydedilmedi";
     KeyAbsent => "Temel koruma: anahtarlık bulunamadı";
     KeyLocked => "Temel koruma: anahtarlık kilitli veya kullanılamıyor";
     KeyHidden => "Anahtarlık açılana kadar bazı favoriler gizli kalır";

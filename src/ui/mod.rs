@@ -130,6 +130,7 @@ impl Ui {
             if let Some(panel) = weak.upgrade() {
                 panel.on_hide();
             }
+            crate::capture::forget_secret();
             let (window, fired) = (window.downgrade(), release.clone());
             let last = last_monitor.clone();
             let timer = glib::timeout_add_seconds_local_once(RELEASE_SECONDS, move || {

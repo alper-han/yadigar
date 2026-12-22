@@ -63,6 +63,7 @@ catalog! {
     EmptyFavorites => "Os itens com estrela ficam aqui";
     EmptyPrivate => "O modo privado está ativado; nada é registrado";
     CaptureLost => "O que você copia agora não está sendo salvo. Reconectando…";
+    SecretSkipped => "A última cópia estava marcada como secreta e não foi salva";
     KeyAbsent => "Proteção básica: nenhum chaveiro encontrado";
     KeyLocked => "Proteção básica: o chaveiro está bloqueado ou indisponível";
     KeyHidden => "Alguns favoritos ficam ocultos até que o chaveiro esteja disponível";

@@ -119,7 +119,7 @@ Right-click an item for more actions. **Clear** removes unstarred items without 
 
 History stays in memory. By default, starred items are saved locally and **encrypted**, with a key kept by your desktop’s keyring (Secret Service). To keep favorites in memory only, choose **Settings → Favorites → This session only**.
 
-Pause before copying passwords. Pausing doesn’t erase existing history or stop other clipboard managers. Copies that a password manager marks as secret with `x-kde-passwordManagerHint` are skipped.
+Pause before copying passwords. Pausing doesn’t erase existing history or stop other clipboard managers. Copies that a password manager marks as secret with `x-kde-passwordManagerHint` are skipped, and the panel tells you. In scripts, `wl-copy --sensitive` (wl-clipboard 2.3) sets the same mark.
 
 <details>
 <summary>What does the encryption protect, and what if I have no keyring?</summary>

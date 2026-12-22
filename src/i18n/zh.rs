@@ -63,6 +63,7 @@ catalog! {
     EmptyFavorites => "收藏的条目会保留在这里";
     EmptyPrivate => "隐私模式已开启，不会记录任何内容";
     CaptureLost => "新复制的内容暂时无法保存，正在重新连接…";
+    SecretSkipped => "上次复制的内容被标记为机密，因此未保存";
     KeyAbsent => "基本保护：未找到密钥环";
     KeyLocked => "基本保护：密钥环已锁定或不可用";
     KeyHidden => "密钥环可用之前，部分收藏会保持隐藏";

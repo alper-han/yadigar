@@ -726,11 +726,13 @@ impl Panel {
         self.focus_search();
     }
 
-    /// Lost recording concerns every tab, the protection of favorites only theirs.
+    /// Recording concerns every tab, the protection of favorites only theirs.
     fn update_notice(&self, app: &app::App) {
         let lost = crate::capture::wayland::failed();
         let msg = if lost {
             Some(Msg::CaptureLost)
+        } else if crate::capture::secret_skipped() {
+            Some(Msg::SecretSkipped)
         } else if self.tab.get() == FAVORITES_TAB {
             app.protection().notice()
         } else {

@@ -3,7 +3,7 @@
 pub mod gdk;
 pub mod wayland;
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use gtk::glib;
@@ -43,6 +43,8 @@ struct Choice {
     best: Option<(usize, String)>,
     html: Option<String>,
     skip: bool,
+    /// The owner asks clipboard managers to leave this copy alone.
+    secret: bool,
 }
 
 impl Choice {
@@ -54,6 +56,7 @@ impl Choice {
         normalized.retain(|c| !c.is_ascii_whitespace());
         if matches!(normalized.as_str(), "x-kde-passwordmanagerhint" | OWN_OFFER) {
             self.skip = true;
+            self.secret = normalized != OWN_OFFER;
             self.best = None;
             self.html = None;
         } else if matches!(normalized.as_str(), "text/html" | "text/html;charset=utf-8") {
@@ -118,6 +121,27 @@ impl Gate {
 /// Clear and private-mode changes invalidate reads already queued for delivery.
 pub fn invalidate() {
     GATE.invalidate();
+    forget_secret();
+}
+
+/// The last copy was not recorded because it is marked as secret.
+static SECRET: AtomicBool = AtomicBool::new(false);
+
+pub fn secret_skipped() -> bool {
+    SECRET.load(Ordering::Relaxed)
+}
+
+/// The panel tells about a secret only once.
+pub fn forget_secret() {
+    SECRET.store(false, Ordering::Relaxed);
+}
+
+/// Every new copy decides whether the panel tells about a secret.
+fn note_secret(secret: bool) {
+    let secret = secret && !config::is_private();
+    if SECRET.swap(secret, Ordering::Relaxed) != secret {
+        glib::idle_add_once(|| crate::app::get().refresh());
+    }
 }
 
 struct Transfer<'a> {
@@ -218,6 +242,13 @@ mod tests {
             pick(&["text/plain", "Image/PNG", "text/html"]).as_deref(),
             Some("Image/PNG")
         );
+        let secret = |mime| {
+            let mut choice = Choice::default();
+            choice.consider(mime);
+            choice.secret
+        };
+        assert!(secret("x-kde-passwordManagerHint"));
+        assert!(!secret(OWN_OFFER) && !secret("text/plain"));
     }
 
     #[test]

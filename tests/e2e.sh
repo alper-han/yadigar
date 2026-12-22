@@ -297,6 +297,11 @@ for lang in en tr; do
   status_is "$lang monitor through its own connection" "capture=$capture"
   wl-copy "before $lang"; status_is 'recorded before the loss' 'texts=2'
   show; sleep .3; below_search recording
+  printf secret | wl-copy --type x-kde-passwordManagerHint
+  wait_until 'secret notice' differs_from recording; shot "19-secret-$lang"
+  hide; show
+  wait_until 'secret notice removed' same_as recording
+  pass 'panel tells once that a secret was skipped'
   touch "$HOME/cut"
   status_is 'lost monitor is reported' 'capture=unavailable'
   wait_until notice differs_from recording; shot "18-not-recording-$lang"
