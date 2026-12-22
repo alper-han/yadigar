@@ -211,16 +211,18 @@
           Unit = {
             Description = "Yadigar clipboard history";
             PartOf = ["graphical-session.target"];
-            After = ["graphical-session-pre.target"];
+            After = ["graphical-session.target"];
           };
           Service = {
             Type = "dbus";
             BusName = "io.github.alper_han.yadigar";
             ExecStart = "${exe} daemon";
             Restart = "on-failure";
+            RestartSec = 3;
             RestartPreventExitStatus = "3";
             UMask = "0077";
             NoNewPrivileges = true;
+            MemorySwapMax = 0;
           };
           Install.WantedBy = ["graphical-session.target"];
         };
