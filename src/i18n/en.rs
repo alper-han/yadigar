@@ -2,6 +2,12 @@ catalog! {
     Title => "Clipboard";
     PrivateOff => "Private mode";
     PrivateOn => "Recording paused";
+    PausedUntil => "Paused until {time}";
+    PausedNext => "Skipping next copy";
+    PauseHeading => "Pause recording";
+    PauseOpen => "Until I resume it";
+    Pause5 => "5 minutes";
+    PauseNext => "Skip the next copy";
     Clear => "Clear";
     Cancel => "Cancel";
     ClearConfirm => "Clear all except favorites";

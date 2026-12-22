@@ -2,6 +2,12 @@ catalog! {
     Title => "Portapapeles";
     PrivateOff => "Modo privado";
     PrivateOn => "Historial en pausa";
+    PausedUntil => "Pausa hasta {time}";
+    PausedNext => "Próxima copia omitida";
+    PauseHeading => "Pausar el historial";
+    PauseOpen => "Hasta que lo reanude";
+    Pause5 => "5 minutos";
+    PauseNext => "Omitir la próxima copia";
     Clear => "Vaciar";
     Cancel => "Cancelar";
     ClearConfirm => "Borrar todo excepto los favoritos";

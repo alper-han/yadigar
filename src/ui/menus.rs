@@ -1,5 +1,5 @@
-//! Menus: the in-panel item menu and the header popovers (retention, clear,
-//! settings).
+//! Menus: the in-panel item menu and the header popovers (pause, retention,
+//! clear, settings).
 
 use std::rc::Rc;
 
@@ -9,8 +9,9 @@ use super::icon;
 use super::panel::Panel;
 use crate::actions::CopyMode;
 use crate::app;
+use crate::backend::Backend;
 use crate::classify::Kind;
-use crate::config::ThemeMode;
+use crate::config::{Pause, ThemeMode};
 use crate::i18n::{Lang, Msg, RETENTION, tr};
 use crate::store::Entry;
 
@@ -128,6 +129,35 @@ pub fn fill_item(panel: &Rc<Panel>, column: &gtk::Box, entry: &Entry) -> Vec<gtk
             button
         })
         .collect()
+}
+
+/// Icon, text, and the pause as of the click.
+type PauseRow = (&'static str, Msg, fn() -> Pause);
+
+pub fn fill_pause(popover: &gtk::Popover) {
+    let app = app::get();
+    let lang = app.lang();
+    let column = column(popover);
+    column.append(&heading(tr(lang, Msg::PauseHeading)));
+    let choices: [PauseRow; 5] = [
+        ("visibility_off", Msg::PauseOpen, || Pause::Open),
+        ("timer", Msg::Pause5, || Pause::minutes(5)),
+        ("timer", Msg::RetLong15, || Pause::minutes(15)),
+        ("timer", Msg::RetLong60, || Pause::minutes(60)),
+        ("content_copy", Msg::PauseNext, || Pause::Next),
+    ];
+    for (icon_name, msg, pause) in choices {
+        // There, the next copy cannot be told from the last one.
+        if msg == Msg::PauseNext && app.backend == Backend::FocusOnly {
+            continue;
+        }
+        column.append(&row(
+            popdown(popover),
+            icon_name,
+            tr(lang, msg),
+            move || app::get().pause(Some(pause())),
+        ));
+    }
 }
 
 pub fn fill_retention(popover: &gtk::Popover) {

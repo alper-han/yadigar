@@ -305,16 +305,63 @@ pub fn is_private() -> bool {
     is_private_at(&private_flag())
 }
 
-pub fn set_private(on: bool) -> io::Result<()> {
-    let path = private_flag();
-    if on {
-        write_private(&path, b"")
-    } else {
-        match fs::remove_file(&path) {
+/// How private mode ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pause {
+    /// When the user resumes recording.
+    Open,
+    /// At this `glib::monotonic_time`: changing the clock never ends it early.
+    Until(i64),
+    /// After the next copy, which is not recorded either.
+    Next,
+}
+
+pub const PAUSE_MAX_MIN: u32 = 1440;
+const MINUTE_US: i64 = 60_000_000;
+
+impl Pause {
+    pub fn minutes(n: u32) -> Self {
+        Self::Until(glib::monotonic_time() + i64::from(n) * MINUTE_US)
+    }
+}
+
+/// Unclear content never ends private mode.
+fn pause_at(path: &Path, now: i64) -> Option<Pause> {
+    if !is_private_at(path) {
+        return None;
+    }
+    let text = read_regular(path, 64).unwrap_or_default();
+    let text = std::str::from_utf8(&text).unwrap_or_default().trim_end();
+    if text == "next" {
+        return Some(Pause::Next);
+    }
+    let end = text.strip_prefix("until ").and_then(|t| t.parse().ok());
+    match end {
+        Some(end) if end <= now => None,
+        Some(end) if end - now <= i64::from(PAUSE_MAX_MIN) * MINUTE_US => Some(Pause::Until(end)),
+        _ => Some(Pause::Open),
+    }
+}
+
+/// How the current pause ends; `None` when it is over or there is none.
+pub fn pause() -> Option<Pause> {
+    pause_at(&private_flag(), glib::monotonic_time())
+}
+
+fn set_private_at(path: &Path, pause: Option<Pause>) -> io::Result<()> {
+    match pause {
+        Some(Pause::Open) => write_private(path, b""),
+        Some(Pause::Until(end)) => write_private(path, format!("until {end}\n").as_bytes()),
+        Some(Pause::Next) => write_private(path, b"next\n"),
+        None => match fs::remove_file(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             other => other,
-        }
+        },
     }
+}
+
+pub fn set_private(pause: Option<Pause>) -> io::Result<()> {
+    set_private_at(&private_flag(), pause)
 }
 
 #[cfg(test)]
@@ -353,6 +400,39 @@ mod tests {
         write_private(&flag, b"").unwrap();
         assert!(is_private_at(&flag));
         assert!(is_private_at(&flag.join("not-a-directory")));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_pause_ends_only_as_written() {
+        let dir = temp_dir();
+        let flag = dir.join("private");
+        let now = 5 * MINUTE_US;
+        assert_eq!(pause_at(&flag, now), None);
+        for pause in [Pause::Open, Pause::Until(now + 1), Pause::Next] {
+            set_private_at(&flag, Some(pause)).unwrap();
+            assert_eq!(pause_at(&flag, now), Some(pause));
+        }
+        let limit = now + i64::from(PAUSE_MAX_MIN) * MINUTE_US;
+        for (text, expected) in [
+            (format!("until {limit}"), Some(Pause::Until(limit))),
+            (format!("until {}", limit + 1), Some(Pause::Open)),
+            (format!("until {}", i64::MAX), Some(Pause::Open)),
+            (format!("until {now}"), None),
+            (format!("until {}", i64::MIN), None),
+            ("until soon".to_owned(), Some(Pause::Open)),
+            ("until 1 2".to_owned(), Some(Pause::Open)),
+            ("later".to_owned(), Some(Pause::Open)),
+            ("next".repeat(99), Some(Pause::Open)),
+        ] {
+            fs::write(&flag, &text).unwrap();
+            assert_eq!(pause_at(&flag, now), expected, "{text}");
+            // An expired pause still records nothing until it is lifted.
+            assert!(is_private_at(&flag));
+        }
+        set_private_at(&flag, None).unwrap();
+        set_private_at(&flag, None).unwrap();
+        assert_eq!(pause_at(&flag, now), None);
         fs::remove_dir_all(&dir).unwrap();
     }
 

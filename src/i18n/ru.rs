@@ -2,6 +2,12 @@ catalog! {
     Title => "Буфер обмена";
     PrivateOff => "Приватный режим";
     PrivateOn => "Запись на паузе";
+    PausedUntil => "Пауза до {time}";
+    PausedNext => "Пропуск следующего";
+    PauseHeading => "Приостановить запись";
+    PauseOpen => "Пока не возобновлю";
+    Pause5 => "5 минут";
+    PauseNext => "Пропустить следующее копирование";
     Clear => "Очистить";
     Cancel => "Отмена";
     ClearConfirm => "Очистить всё, кроме избранного";

@@ -11,7 +11,7 @@ use gtk::{gdk, gio, glib};
 use crate::actions::{self, CopyMode};
 use crate::backend::Backend;
 use crate::capture;
-use crate::config::{self, Settings, ThemeMode};
+use crate::config::{self, Pause, Settings, ThemeMode};
 use crate::i18n::{self, Lang};
 use crate::store::{Content, Entry, Store};
 use crate::theme::Theme;
@@ -36,6 +36,8 @@ pub struct App {
     keys: Keys,
     /// Ends the time to undo a deletion.
     undo_timer: RefCell<Option<glib::SourceId>>,
+    /// Ends a pause that lasts for a while.
+    pause_timer: RefCell<Option<glib::SourceId>>,
     _hold: gio::ApplicationHoldGuard,
 }
 
@@ -91,6 +93,7 @@ pub fn startup(gtk_app: &gtk::Application, backend: Backend) {
         _hold: gtk_app.hold(),
         prune_timer: RefCell::default(),
         undo_timer: RefCell::default(),
+        pause_timer: RefCell::default(),
     });
     APP.with(|a| {
         let _ = a.set(app.clone());
@@ -103,6 +106,15 @@ pub fn startup(gtk_app: &gtk::Application, backend: Backend) {
     gtk_app.connect_shutdown(|_| get().store.borrow_mut().flush());
     app.start_keys();
 
+    // A pause may be older than this process.
+    match config::pause() {
+        // Over. When its file cannot be removed, nothing is recorded.
+        None => drop(config::set_private(None)),
+        Some(Pause::Next) if backend == Backend::FocusOnly => {
+            drop(config::set_private(Some(Pause::Open)));
+        }
+        Some(_) => app.follow_pause(),
+    }
     match backend {
         Backend::Wayland(proto) => capture::wayland::start(proto),
         Backend::X11 | Backend::FocusOnly => capture::gdk::start(&display, backend),
@@ -233,6 +245,12 @@ impl App {
         }
     }
 
+    fn fail(&self) {
+        if let Some(ui) = self.ui.borrow().as_ref() {
+            ui.fail();
+        }
+    }
+
     fn update_setting(&self, key: &str, value: &str, apply: impl FnOnce(&mut Settings)) {
         apply(&mut self.settings.borrow_mut());
         self.save_setting(key, value);
@@ -241,9 +259,7 @@ impl App {
     fn save_setting(&self, key: &str, value: &str) -> bool {
         if let Err(e) = config::save_state(key, value) {
             eprintln!("yadigar: could not save {key}: {e}");
-            if let Some(ui) = self.ui.borrow().as_ref() {
-                ui.fail();
-            }
+            self.fail();
             return false;
         }
         // Saving a tab must not acknowledge a pending external config/theme update.
@@ -292,12 +308,48 @@ impl App {
         self.refresh();
     }
 
-    pub fn set_private(&self, on: bool) -> bool {
+    fn set_private(&self, pause: Option<Pause>) -> bool {
         self.cancel_pending();
-        let ok = config::set_private(on).is_ok();
+        let ok = config::set_private(pause).is_ok();
         capture::invalidate();
+        self.follow_pause();
         self.refresh();
         ok
+    }
+
+    /// Pause or resume recording from the panel.
+    pub fn pause(&self, pause: Option<Pause>) {
+        if !self.set_private(pause) {
+            self.fail();
+        }
+    }
+
+    /// End the current pause in time, or with the next copy.
+    fn follow_pause(&self) {
+        let pause = config::pause();
+        let timer = match pause {
+            Some(Pause::Until(end)) => {
+                let left = end.saturating_sub(glib::monotonic_time()).max(0);
+                let left = std::time::Duration::from_micros(left as u64);
+                Some(glib::timeout_add_local_once(left, || {
+                    let app = get();
+                    app.pause_timer.take();
+                    app.set_private(None);
+                }))
+            }
+            _ => None,
+        };
+        if let Some(previous) = self.pause_timer.replace(timer) {
+            previous.remove();
+        }
+        capture::skip_next(pause == Some(Pause::Next));
+    }
+
+    /// The copy to skip has come, unless the pause changed meanwhile.
+    pub fn skipped(&self) {
+        if config::pause() == Some(Pause::Next) {
+            self.set_private(None);
+        }
     }
 
     pub fn clear(&self) {
@@ -518,8 +570,15 @@ pub fn command(command: crate::Command, line: &gio::ApplicationCommandLine) -> g
             return glib::ExitCode::from(3);
         }
         Command::Daemon => {}
-        Command::Private(state) => {
-            if !app.set_private(state.unwrap_or_else(|| !config::is_private())) {
+        // These desktops tell about the same copy whenever the panel opens.
+        Command::Private(crate::Private::Next) if app.backend == Backend::FocusOnly => {
+            line.printerr_literal(
+                "yadigar: this desktop does not tell about new copies in the background\n",
+            );
+            return glib::ExitCode::FAILURE;
+        }
+        Command::Private(private) => {
+            if !app.set_private(private.pause()) {
                 line.printerr_literal("yadigar: could not change private mode\n");
                 return glib::ExitCode::FAILURE;
             }

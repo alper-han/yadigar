@@ -2,6 +2,12 @@ catalog! {
     Title => "Papan Klip";
     PrivateOff => "Mode privat";
     PrivateOn => "Pencatatan dijeda";
+    PausedUntil => "Dijeda sampai {time}";
+    PausedNext => "Salinan berikutnya dilewati";
+    PauseHeading => "Jeda pencatatan";
+    PauseOpen => "Sampai saya lanjutkan";
+    Pause5 => "5 menit";
+    PauseNext => "Lewati salinan berikutnya";
     Clear => "Bersihkan";
     Cancel => "Batal";
     ClearConfirm => "Bersihkan semua kecuali favorit";

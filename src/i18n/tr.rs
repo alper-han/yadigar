@@ -2,6 +2,12 @@ catalog! {
     Title => "Pano";
     PrivateOff => "Gizli mod";
     PrivateOn => "Kayıt durdu";
+    PausedUntil => "Durdu, bitiş {time}";
+    PausedNext => "Sıradaki kopya atlanacak";
+    PauseHeading => "Kaydı duraklat";
+    PauseOpen => "Ben devam ettirene kadar";
+    Pause5 => "5 dakika";
+    PauseNext => "Sıradaki kopyayı atla";
     Clear => "Temizle";
     Cancel => "Vazgeç";
     ClearConfirm => "Favoriler hariç temizle";

@@ -68,7 +68,8 @@ menubutton > button:checked {
 }
 
 button.yd-chip.yd-on,
-button.yd-icon.yd-on {
+button.yd-icon.yd-on,
+menubutton.yd-chip.yd-on > button {
   color: var(--yd-accent);
   background-color: color-mix(in srgb, var(--yd-accent) 15%, transparent);
 }

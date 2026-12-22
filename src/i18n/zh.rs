@@ -2,6 +2,12 @@ catalog! {
     Title => "剪贴板";
     PrivateOff => "隐私模式";
     PrivateOn => "已暂停记录";
+    PausedUntil => "暂停至 {time}";
+    PausedNext => "将跳过下一次复制";
+    PauseHeading => "暂停记录";
+    PauseOpen => "直到我恢复";
+    Pause5 => "5 分钟";
+    PauseNext => "跳过下一次复制";
     Clear => "清空";
     Cancel => "取消";
     ClearConfirm => "清空所有内容（收藏除外）";

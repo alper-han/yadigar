@@ -124,6 +124,16 @@ messages! {
     PrivateOff,
     /// The same button while private mode is on: recording is paused.
     PrivateOn,
+    /// The same button during a pause that ends by itself, at `{time}` or with the
+    /// next copy.
+    PausedUntil,
+    PausedNext,
+    /// Menu of that button: for how long to pause.
+    PauseHeading,
+    PauseOpen,
+    Pause5,
+    /// Do not record the next copy.
+    PauseNext,
     /// Header button (short): opens a menu to clear the history.
     Clear,
     /// First row of that menu: close it, change nothing.
@@ -353,6 +363,12 @@ mod tests {
                     assert!(forms.last().unwrap().contains("{n}"), "{place}");
                 } else {
                     assert_eq!(forms.len(), 1, "{place}");
+                    let text = if msg == Msg::PausedUntil {
+                        assert!(text.contains("{time}"), "{place}");
+                        &text.replace("{time}", "")
+                    } else {
+                        text
+                    };
                     assert!(!text.contains(['{', '}']), "{place}");
                 }
             }

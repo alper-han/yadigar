@@ -2,6 +2,12 @@ catalog! {
     Title => "ক্লিপবোর্ড";
     PrivateOff => "ব্যক্তিগত মোড";
     PrivateOn => "রেকর্ডিং থামানো আছে";
+    PausedUntil => "{time} পর্যন্ত থামানো";
+    PausedNext => "পরের কপিটি বাদ যাবে";
+    PauseHeading => "রেকর্ডিং থামান";
+    PauseOpen => "আমি আবার চালু না করা পর্যন্ত";
+    Pause5 => "5 মিনিট";
+    PauseNext => "পরের কপিটি বাদ দিন";
     Clear => "খালি করুন";
     Cancel => "বাতিল করুন";
     ClearConfirm => "পছন্দসই ছাড়া সব মুছুন";

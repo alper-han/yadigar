@@ -2,6 +2,12 @@ catalog! {
     Title => "Área de transferência";
     PrivateOff => "Privado";
     PrivateOn => "Em pausa";
+    PausedUntil => "Até {time}";
+    PausedNext => "Pula 1 cópia";
+    PauseHeading => "Pausar o histórico";
+    PauseOpen => "Até eu retomar";
+    Pause5 => "5 minutos";
+    PauseNext => "Pular a próxima cópia";
     Clear => "Limpar";
     Cancel => "Cancelar";
     ClearConfirm => "Limpar tudo, exceto os favoritos";

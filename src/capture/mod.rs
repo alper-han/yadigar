@@ -42,21 +42,32 @@ const PREFS: &[&str] = &[
 struct Choice {
     best: Option<(usize, String)>,
     html: Option<String>,
-    skip: bool,
-    /// The owner asks clipboard managers to leave this copy alone.
-    secret: bool,
+    skip: Option<Skip>,
+}
+
+/// Why a copy is not recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Skip {
+    /// Yadigar published it.
+    Own,
+    /// The owner asks clipboard managers to leave it alone.
+    Secret,
 }
 
 impl Choice {
     fn consider(&mut self, mime: &str) {
-        if self.skip || mime.len() > 255 || !mime.is_ascii() {
+        if self.skip.is_some() || mime.len() > 255 || !mime.is_ascii() {
             return;
         }
         let mut normalized = mime.to_ascii_lowercase();
         normalized.retain(|c| !c.is_ascii_whitespace());
-        if matches!(normalized.as_str(), "x-kde-passwordmanagerhint" | OWN_OFFER) {
-            self.skip = true;
-            self.secret = normalized != OWN_OFFER;
+        let skip = match normalized.as_str() {
+            "x-kde-passwordmanagerhint" => Some(Skip::Secret),
+            OWN_OFFER => Some(Skip::Own),
+            _ => None,
+        };
+        if skip.is_some() {
+            self.skip = skip;
             self.best = None;
             self.html = None;
         } else if matches!(normalized.as_str(), "text/html" | "text/html;charset=utf-8") {
@@ -134,6 +145,31 @@ pub fn secret_skipped() -> bool {
 /// The panel tells about a secret only once.
 pub fn forget_secret() {
     SECRET.store(false, Ordering::Relaxed);
+}
+
+/// The next copy is not recorded, and ends private mode.
+static NEXT: AtomicBool = AtomicBool::new(false);
+/// Some applications publish the same copy twice in a row.
+const REPEAT: Duration = Duration::from_secs(1);
+
+pub fn skip_next(skip: bool) {
+    NEXT.store(skip, Ordering::Relaxed);
+}
+
+/// Every new copy passes here before it is read.
+fn note_copy(choice: &Choice) {
+    if choice.skip == Some(Skip::Own) {
+        return;
+    }
+    if NEXT.swap(false, Ordering::Relaxed) {
+        glib::timeout_add_once(REPEAT, || {
+            // Not when the user asked once more meanwhile.
+            if !NEXT.load(Ordering::Relaxed) {
+                crate::app::get().skipped();
+            }
+        });
+    }
+    note_secret(choice.skip == Some(Skip::Secret));
 }
 
 /// Every new copy decides whether the panel tells about a secret.
@@ -242,13 +278,15 @@ mod tests {
             pick(&["text/plain", "Image/PNG", "text/html"]).as_deref(),
             Some("Image/PNG")
         );
-        let secret = |mime| {
+        for (mime, skip) in [
+            ("x-kde-passwordManagerHint", Some(Skip::Secret)),
+            (OWN_OFFER, Some(Skip::Own)),
+            ("text/plain", None),
+        ] {
             let mut choice = Choice::default();
             choice.consider(mime);
-            choice.secret
-        };
-        assert!(secret("x-kde-passwordManagerHint"));
-        assert!(!secret(OWN_OFFER) && !secret("text/plain"));
+            assert_eq!(choice.skip, skip);
+        }
     }
 
     #[test]

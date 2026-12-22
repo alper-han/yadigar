@@ -23,7 +23,7 @@ use wayland_protocols_wlr::data_control::v1::client::{
     zwlr_data_control_offer_v1 as wlr_offer,
 };
 
-use super::{CHUNK, Choice, MAX_ITEM, READ_TIMEOUT, Transfer, append, note_secret};
+use super::{CHUNK, Choice, MAX_ITEM, READ_TIMEOUT, Transfer, append, note_copy};
 use crate::backend::Proto;
 
 /// Seconds between connection attempts; the last delay repeats.
@@ -126,7 +126,7 @@ impl State {
     }
 
     fn capture(&self, offer: Offer) {
-        note_secret(offer.choice.secret);
+        note_copy(&offer.choice);
         let Some((mime, html)) = offer.choice.pick() else {
             return;
         };

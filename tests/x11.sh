@@ -58,6 +58,16 @@ key ctrl+p
 status_is 'keyboard pauses recording' 'private=on'
 key ctrl+p
 status_is 'keyboard resumes recording' 'private=off'
+click 356 38 left
+popup_shot x11-1-pause-menu.png
+key Down Return
+status_is 'menu pauses for a while' 'private=on'
+grep -q '^until ' "$XDG_RUNTIME_DIR/yadigar/private" || fail 'pause without an end'
+after_popup
+shot x11-1-paused.png
+click 356 38 left
+status_is 'one click resumes' 'private=off'
+popup_closed || fail 'resuming opened the menu'
 cm run move abs "$((win_x+352))" "$((win_y+220))" down current left \
   move abs "$((win_x+360))" "$((win_y+340))" up current left
 wait_until drag x_visible

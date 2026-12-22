@@ -71,7 +71,11 @@ status_is 'captured kinds' 'texts=2 images=1 links=1 files=1 favorites=0'
 yd private on
 wl-copy hidden; wait_until private clipboard_is hidden
 status_is 'private mode records nothing' 'private=on retention=0 texts=2 images=1 links=1 files=1'
-yd private off
+yd private next
+wl-copy skipped; wait_until 'skipped copy' clipboard_is skipped
+status_is 'recording resumes after the next copy' 'private=off retention=0 texts=2'
+wl-copy 'not skipped'; status_is 'the copy after it is recorded' 'private=off retention=0 texts=3'
+show; key Delete; status_is 'the copy after it is deleted' texts=2; hide
 yd toggle; panel_ready
 shot 1-texts
 key Return
@@ -101,7 +105,12 @@ key Escape
 stop_daemon
 mkdir -p "$HOME/.config/yadigar"
 printf ':root { --yd-accent: #ff0000; }\n' >"$HOME/.config/yadigar/theme.css"
+# A pause goes on in the next process, and ends in time.
+python3 -c 'import time; print("until", time.monotonic_ns() // 1000 + 3_000_000)' >"$XDG_RUNTIME_DIR/yadigar/private"
 start_daemon LANGUAGE=tr
+status_is 'pause after a restart' 'private=on'
+show; shot 7-paused; hide
+status_is 'pause ends in time' 'private=off'
 status_is 'only favorites survive quit' 'texts=0 images=0 links=1 files=0 favorites=1'
 wl-copy 'Merhaba dünya'; status_is 'new session captures' 'texts=1'
 show; shot 7-turkish-red-accent

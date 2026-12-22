@@ -2,6 +2,12 @@ catalog! {
     Title => "کلپ بورڈ";
     PrivateOff => "نجی موڈ";
     PrivateOn => "ریکارڈنگ موقوف";
+    PausedUntil => "{time} تک موقوف";
+    PausedNext => "اگلی کاپی چھوڑ دی جائے گی";
+    PauseHeading => "ریکارڈنگ روکیں";
+    PauseOpen => "جب تک میں دوبارہ شروع نہ کروں";
+    Pause5 => "5 منٹ";
+    PauseNext => "اگلی کاپی چھوڑ دیں";
     Clear => "صاف کریں";
     Cancel => "منسوخ کریں";
     ClearConfirm => "پسندیدہ کے سوا سب صاف کریں";

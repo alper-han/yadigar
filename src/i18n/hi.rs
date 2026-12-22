@@ -2,6 +2,12 @@ catalog! {
     Title => "क्लिपबोर्ड";
     PrivateOff => "निजी मोड";
     PrivateOn => "रिकॉर्डिंग रुकी है";
+    PausedUntil => "{time} तक रुकी है";
+    PausedNext => "अगली कॉपी छोड़ी जाएगी";
+    PauseHeading => "रिकॉर्डिंग रोकें";
+    PauseOpen => "जब तक मैं फिर शुरू न करूँ";
+    Pause5 => "5 मिनट";
+    PauseNext => "अगली कॉपी छोड़ें";
     Clear => "साफ़ करें";
     Cancel => "रद्द करें";
     ClearConfirm => "पसंदीदा को छोड़कर सब साफ़ करें";

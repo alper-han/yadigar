@@ -2,6 +2,12 @@ catalog! {
     Title => "Presse-papiers";
     PrivateOff => "Mode privé";
     PrivateOn => "Historique en pause";
+    PausedUntil => "Pause jusqu’à {time}";
+    PausedNext => "Prochaine copie ignorée";
+    PauseHeading => "Mettre l’historique en pause";
+    PauseOpen => "Jusqu’à ce que je le reprenne";
+    Pause5 => "5 minutes";
+    PauseNext => "Ignorer la prochaine copie";
     Clear => "Vider";
     Cancel => "Annuler";
     ClearConfirm => "Tout effacer sauf les favoris";

@@ -21,6 +21,8 @@ mod vault;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
+use config::Pause;
+
 pub const APP_ID: &str = "io.github.alper_han.yadigar";
 
 const USAGE: &str = "\
@@ -31,7 +33,9 @@ Commands:
   show, hide             Show or hide the panel
   daemon                 Start in the background and record the clipboard
   --client [toggle|show] Only contact an existing instance; never start recording
-  private on|off|toggle  Pause or resume recording
+  private on [5m|2h]|off|toggle
+                         Pause recording, for a while if given, or resume
+  private next           Do not record the next copy
   clear                  Forget the session history (favorites stay)
   status                 Print the capture backend, item counts and protection of favorites
   quit                   Stop Yadigar; the session history is forgotten
@@ -46,7 +50,44 @@ enum Command {
     Clear,
     Status,
     Quit,
-    Private(Option<bool>),
+    Private(Private),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Private {
+    Toggle,
+    Off,
+    On,
+    /// Minutes.
+    For(u32),
+    Next,
+}
+
+impl Private {
+    /// `5m` or `2h`, up to a day.
+    fn parse_time(time: &str) -> Option<Self> {
+        let (digits, unit) = match time.strip_suffix('h') {
+            Some(hours) => (hours, 60),
+            None => (time.strip_suffix('m')?, 1),
+        };
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let minutes = digits.parse::<u32>().ok()?.checked_mul(unit)?;
+        (1..=config::PAUSE_MAX_MIN)
+            .contains(&minutes)
+            .then_some(Self::For(minutes))
+    }
+
+    fn pause(self) -> Option<Pause> {
+        match self {
+            Self::Toggle if config::pause().is_some() => None,
+            Self::Off => None,
+            Self::Toggle | Self::On => Some(Pause::Open),
+            Self::For(minutes) => Some(Pause::minutes(minutes)),
+            Self::Next => Some(Pause::Next),
+        }
+    }
 }
 
 impl Command {
@@ -66,11 +107,15 @@ impl Command {
             },
             [word, state] if word.as_ref() == "private" => {
                 Self::Private(match state.as_ref().to_str()? {
-                    "on" => Some(true),
-                    "off" => Some(false),
-                    "toggle" => None,
+                    "on" => Private::On,
+                    "off" => Private::Off,
+                    "toggle" => Private::Toggle,
+                    "next" => Private::Next,
                     _ => return None,
                 })
+            }
+            [word, on, time] if word.as_ref() == "private" && on.as_ref() == "on" => {
+                Self::Private(Private::parse_time(time.as_ref().to_str()?)?)
             }
             _ => return None,
         })
@@ -102,15 +147,13 @@ fn without_instance(command: Command) -> Option<glib::ExitCode> {
             Some(glib::ExitCode::FAILURE)
         }
         Command::Hide | Command::Clear | Command::Quit => Some(glib::ExitCode::SUCCESS),
-        Command::Private(state) => Some(
-            match config::set_private(state.unwrap_or_else(|| !config::is_private())) {
-                Ok(()) => glib::ExitCode::SUCCESS,
-                Err(e) => {
-                    eprintln!("yadigar: {e}");
-                    glib::ExitCode::FAILURE
-                }
-            },
-        ),
+        Command::Private(private) => Some(match config::set_private(private.pause()) {
+            Ok(()) => glib::ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("yadigar: {e}");
+                glib::ExitCode::FAILURE
+            }
+        }),
         _ => None,
     }
 }
@@ -213,13 +256,29 @@ mod tests {
     #[test]
     fn rejects_ambiguous_or_destructive_command_lines() {
         assert_eq!(Command::parse(&[] as &[&str]), Some(Command::Toggle));
-        assert_eq!(
-            Command::parse(&["private", "toggle"]),
-            Some(Command::Private(None))
-        );
+        for (args, private) in [
+            (&["private", "toggle"][..], Private::Toggle),
+            (&["private", "next"], Private::Next),
+            (&["private", "on"], Private::On),
+            (&["private", "on", "5m"], Private::For(5)),
+            (&["private", "on", "2h"], Private::For(120)),
+            (&["private", "on", "24h"], Private::For(1440)),
+        ] {
+            assert_eq!(Command::parse(args), Some(Command::Private(private)));
+        }
         for args in [
             &["private"][..],
             &["private", "yes"],
+            &["private", "on", "0m"],
+            &["private", "on", "1441m"],
+            &["private", "on", "25h"],
+            &["private", "on", "99999999999h"],
+            &["private", "on", "+5m"],
+            &["private", "on", "m"],
+            &["private", "on", "5"],
+            &["private", "on", "5 m"],
+            &["private", "next", "5m"],
+            &["private", "off", "5m"],
             &["clear", "all"],
             &["quit", "now"],
         ] {

@@ -9,7 +9,7 @@ use gtk::{gdk, gio, glib};
 use super::{icon, menus, name_button, tile};
 use crate::actions::CopyMode;
 use crate::app;
-use crate::config;
+use crate::config::{self, Pause};
 use crate::i18n::{Lang, Msg, RETENTION, TABS, tr};
 use crate::preview::{self, Body};
 use crate::store::Entry;
@@ -48,8 +48,18 @@ fn number(key: gdk::Key, event: Option<&gdk::KeyEvent>) -> Option<u32> {
     (1..=tile::NUMBERED).contains(&number).then_some(number)
 }
 
+/// Local time of day at a `glib::monotonic_time`.
+fn clock(at: i64) -> String {
+    let left = (at - glib::monotonic_time()) as f64 / 1e6;
+    glib::DateTime::now_local()
+        .and_then(|now| now.add_seconds(left))
+        .and_then(|time| time.format("%H:%M"))
+        .map(|time| time.to_string())
+        .unwrap_or_default()
+}
+
 struct Chip {
-    button: gtk::Button,
+    button: gtk::MenuButton,
     image: gtk::Image,
     label: gtk::Label,
 }
@@ -119,9 +129,10 @@ struct PreviewPage {
 pub struct Panel {
     pub root: gtk::Overlay,
     heading: gtk::Label,
-    header_state: Cell<Option<(Lang, bool, u32)>>,
+    header_state: Cell<Option<(Lang, Option<Pause>, u32)>>,
     notice: gtk::Label,
     private: Chip,
+    pause_pop: gtk::Popover,
     close: gtk::Button,
     retention_button: gtk::MenuButton,
     clear_button: gtk::MenuButton,
@@ -182,7 +193,8 @@ impl Panel {
         header.append(&heading);
 
         let (private_box, private_image, private_label) = chip_content("visibility");
-        let private_button = plain_button(&private_box, "yd-chip");
+        let pause_pop = menu_popover();
+        let private_button = menu_button(&private_box, "yd-chip", &pause_pop, menus::fill_pause);
         header.append(&private_button);
 
         let retention_pop = menu_popover();
@@ -377,10 +389,11 @@ impl Panel {
             root,
             heading,
             private: Chip {
-                button: private_button.clone(),
+                button: private_button,
                 image: private_image,
                 label: private_label,
             },
+            pause_pop,
             close: close_button,
             header_state: Cell::new(None),
             notice,
@@ -427,27 +440,24 @@ impl Panel {
             tab: Cell::new(0),
             delete_down: Cell::new(false),
         });
-        panel.connect(&private_button, &preview_copy, &preview_close);
+        panel.connect(&preview_copy, &preview_close);
         panel
     }
 
-    fn connect(
-        self: &Rc<Self>,
-        private_button: &gtk::Button,
-        copy: &gtk::Button,
-        close: &gtk::Button,
-    ) {
+    fn connect(self: &Rc<Self>, copy: &gtk::Button, close: &gtk::Button) {
         tile::setup_factory(&self.row_factory, Rc::downgrade(self), false);
         tile::setup_factory(&self.square_factory, Rc::downgrade(self), true);
 
-        let weak = Rc::downgrade(self);
-        private_button.connect_clicked(move |_| {
-            if !app::get().set_private(!config::is_private())
-                && let Some(p) = weak.upgrade()
-            {
-                p.fail();
+        // During a pause one press resumes, without the menu.
+        let resume = gtk::GestureClick::new();
+        resume.set_propagation_phase(gtk::PropagationPhase::Capture);
+        resume.connect_pressed(|gesture, _, _, _| {
+            if config::is_private() {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                app::get().pause(None);
             }
         });
+        self.private.button.add_controller(resume);
 
         let weak = Rc::downgrade(self);
         self.search.connect_changed(move |text| {
@@ -494,7 +504,7 @@ impl Panel {
             }
         });
 
-        for popover in [&self.retention_pop, &self.clear_pop, &self.settings_pop] {
+        for popover in self.popovers() {
             let weak = Rc::downgrade(self);
             popover.connect_closed(move |_| {
                 if let Some(p) = weak.upgrade() {
@@ -527,15 +537,22 @@ impl Panel {
         self.search.grab_focus();
     }
 
-    /// A header popover (retention, clear, settings) is open.
+    fn popovers(&self) -> [&gtk::Popover; 4] {
+        [
+            &self.pause_pop,
+            &self.retention_pop,
+            &self.clear_pop,
+            &self.settings_pop,
+        ]
+    }
+
+    /// A header popover is open.
     pub fn popover_open(&self) -> bool {
-        [&self.retention_pop, &self.clear_pop, &self.settings_pop]
-            .iter()
-            .any(|p| p.is_visible())
+        self.popovers().iter().any(|p| p.is_visible())
     }
 
     pub fn close_popovers(&self) {
-        for p in [&self.retention_pop, &self.clear_pop, &self.settings_pop] {
+        for p in self.popovers() {
             p.popdown();
         }
         self.close_menu();
@@ -674,8 +691,10 @@ impl Panel {
         let app = app::get();
         let lang = app.lang();
         let settings = app.settings();
-        let private = config::is_private();
-        let state = Some((lang, private, settings.retention));
+        // The end of a pause, or no pause. Unclear cases count as paused.
+        let pause = config::is_private().then(|| config::pause().unwrap_or(Pause::Open));
+        let private = pause.is_some();
+        let state = Some((lang, pause, settings.retention));
         if self.header_state.replace(state) == state {
             return;
         }
@@ -685,14 +704,12 @@ impl Panel {
         } else {
             "yd-visibility-symbolic"
         }));
-        self.private.label.set_text(tr(
-            lang,
-            if private {
-                Msg::PrivateOn
-            } else {
-                Msg::PrivateOff
-            },
-        ));
+        self.private.label.set_text(&match pause {
+            None => tr(lang, Msg::PrivateOff).to_owned(),
+            Some(Pause::Open) => tr(lang, Msg::PrivateOn).to_owned(),
+            Some(Pause::Until(end)) => tr(lang, Msg::PausedUntil).replace("{time}", &clock(end)),
+            Some(Pause::Next) => tr(lang, Msg::PausedNext).to_owned(),
+        });
         if private {
             self.private.button.add_css_class("yd-on");
         } else {
@@ -1223,7 +1240,8 @@ impl Panel {
                     || event.is_some_and(|e| e.matches(wanted, ctrl) != gdk::KeyMatch::None))
         };
         if shortcut(Key::p) {
-            self.private.button.emit_clicked();
+            let pause = (!config::is_private()).then_some(Pause::Open);
+            app::get().pause(pause);
             return glib::Propagation::Stop;
         }
         if shortcut(Key::comma) {

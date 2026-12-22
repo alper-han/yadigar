@@ -2,6 +2,12 @@ catalog! {
     Title => "الحافظة";
     PrivateOff => "الوضع الخاص";
     PrivateOn => "التسجيل متوقف";
+    PausedUntil => "متوقف حتى {time}";
+    PausedNext => "سيتم تخطي النسخ التالي";
+    PauseHeading => "إيقاف التسجيل مؤقتًا";
+    PauseOpen => "حتى أستأنفه";
+    Pause5 => "5 دقائق";
+    PauseNext => "تخطي النسخ التالي";
     Clear => "مسح";
     Cancel => "إلغاء";
     ClearConfirm => "مسح الكل ما عدا المفضلة";

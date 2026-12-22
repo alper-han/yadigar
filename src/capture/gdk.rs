@@ -6,7 +6,9 @@ use std::sync::atomic::Ordering;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 
-use super::{CHUNK, Choice, GATE, MAX_ITEM, READ_TIMEOUT, Transfer, append, note_secret};
+use super::{
+    CHUNK, Choice, GATE, MAX_ITEM, READ_TIMEOUT, Transfer, append, note_copy, note_secret,
+};
 use crate::backend::Backend;
 
 /// GDK leaves out X11 targets without a slash, so ask for this one by name.
@@ -68,7 +70,7 @@ pub fn start(display: &gdk::Display, backend: Backend) {
         for mime in types {
             choice.consider(&mime);
         }
-        note_secret(choice.secret);
+        note_copy(&choice);
         let Some((mime, html)) = choice.pick() else {
             return;
         };
