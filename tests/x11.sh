@@ -77,7 +77,7 @@ xwd -silent -id "$win" >"$HOME/base"
 click 352 220 right
 wait_until menu menu_visible
 shot x11-2-item-menu.png
-click 400 398 left
+click 400 436 left
 status_is 'item menu deletes the item' 'texts=0 images=0 links=0 files=0 favorites=0'
 click 628 38 left
 popup_shot x11-3-settings-menu.png

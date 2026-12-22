@@ -86,6 +86,8 @@ struct Queue {
 /// Files that could not be added, and files that could not be removed.
 #[derive(Debug, Default)]
 pub struct Failed {
+    /// The index on disk is still an older one.
+    pub index: bool,
     pub add: Vec<String>,
     pub remove: Vec<String>,
 }
@@ -336,7 +338,7 @@ impl Vault {
                 }
             }
         } else {
-            // The index on disk is still the old one.
+            failed.index = true;
             for (name, _) in add {
                 let _ = self.remove(&name);
                 failed.add.push(name);
@@ -345,6 +347,7 @@ impl Vault {
         }
         let mut queued = lock(&self.queued);
         queued.busy = None;
+        queued.failed.index |= failed.index;
         queued.failed.add.append(&mut failed.add);
         queued.failed.remove.append(&mut failed.remove);
         result

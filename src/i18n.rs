@@ -227,6 +227,11 @@ messages! {
     /// Settings, below "Favorites": save them encrypted.
     LocalDisk,
     MenuUnpin,
+    /// Give a favorite a name.
+    MenuTitle,
+    /// Placeholder of the field for that name, and the button next to the Enter key.
+    TitleHint,
+    Save,
     /// Shown in place of the list.
     EmptyTab,
     EmptySearch,

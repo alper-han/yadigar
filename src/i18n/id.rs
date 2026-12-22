@@ -67,6 +67,9 @@ catalog! {
     SessionOnly => "Hanya sesi ini";
     LocalDisk => "Di disk (terenkripsi)";
     MenuUnpin => "Hapus dari favorit";
+    MenuTitle => "Nama…";
+    TitleHint => "Nama favorit ini";
+    Save => "Simpan";
     EmptyTab => "Tab ini kosong";
     EmptySearch => "Tidak ada hasil di tab ini";
     EmptyFavorites => "Item berbintang akan tersimpan di sini";

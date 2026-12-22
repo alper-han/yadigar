@@ -67,6 +67,9 @@ catalog! {
     SessionOnly => "صرف اس سیشن کے لیے";
     LocalDisk => "ڈسک پر (انکرپٹ شدہ)";
     MenuUnpin => "پسندیدہ سے ہٹائیں";
+    MenuTitle => "نام دیں…";
+    TitleHint => "اس پسندیدہ آئٹم کا نام";
+    Save => "محفوظ کریں";
     EmptyTab => "یہ ٹیب خالی ہے";
     EmptySearch => "اس ٹیب میں کوئی نتیجہ نہیں ملا";
     EmptyFavorites => "ستارہ لگے آئٹمز یہاں رہتے ہیں";

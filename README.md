@@ -107,7 +107,7 @@ If you use the AppImage, replace `yadigar` in these commands with the full path 
 | Pause or resume recording | **Ctrl+P**, or **Private mode** to pause for a while |
 | Change how long to keep history | **Ctrl+R** |
 
-Right-click an item for more actions. **Clear** removes unstarred items without changing the system clipboard.
+Right-click an item for more actions, such as naming a favorite. **Clear** removes unstarred items without changing the system clipboard.
 
 <details>
 <summary>Missing items or previews?</summary>

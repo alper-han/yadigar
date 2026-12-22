@@ -9,7 +9,9 @@ use memchr::memmem::Finder;
 use sha2::{Digest, Sha256};
 
 use crate::actions::CopyMode;
-use crate::classify::{DESCRIBE_BYTES, Detail, Kind, Summary, describe, describe_prefix, is_json};
+use crate::classify::{
+    DESCRIBE_BYTES, Detail, Kind, Summary, describe, describe_prefix, is_json, one_line,
+};
 use crate::i18n::{Lang, without_isolates};
 use crate::normalize::{MAX_ITEM, PLAIN_UTF8, normalize};
 use crate::transform::without_tracking;
@@ -35,6 +37,8 @@ pub struct Entry {
     pub(super) source: Source,
     pub summary: Summary,
     pub pinned: bool,
+    /// The user's name for a favorite. Never without a star.
+    pub title: Option<String>,
     pub(super) saved: Option<Saved>,
     search_text: OnceCell<String>,
 }
@@ -285,6 +289,19 @@ impl Entry {
         }
     }
 
+    /// Name a favorite, or take the name away. Returns the previous one.
+    pub(super) fn set_title(&mut self, title: Option<String>) -> Option<String> {
+        self.search_text = OnceCell::new();
+        std::mem::replace(&mut self.title, title)
+    }
+
+    /// Back to an ordinary item. Its file is not touched.
+    pub(super) fn unstar(&mut self) {
+        self.pinned = false;
+        self.saved = None;
+        self.set_title(None);
+    }
+
     /// Give a star its file in `vault`. Returns the bytes to write, or `None`
     /// when they are not in memory.
     pub(super) fn save_in(&mut self, vault: Arc<Vault>) -> Option<(String, glib::Bytes)> {
@@ -318,6 +335,9 @@ impl Entry {
             }
         }
         index.set_int64(&saved.name, "stamp", self.stamp_ms);
+        if let Some(title) = &self.title {
+            index.set_string(&saved.name, "title", title);
+        }
     }
 
     /// Whether a saved favorite is too large to stay in memory too.
@@ -353,10 +373,15 @@ impl Entry {
             .is_some_and(|saved| saved.vault.pending(&saved.name))
     }
 
-    /// Whether every word occurs in the text or in the details shown below it.
+    /// Whether every word occurs in the name, the text or the details below it.
     pub(super) fn matches(&self, words: &[Finder<'_>], lang: Lang) -> bool {
         let text = self.search_text.get_or_init(|| {
-            let mut text = fold(&self.summary.label);
+            let mut text = String::new();
+            if let Some(title) = &self.title {
+                text = fold(title);
+                text.push('\n');
+            }
+            text.push_str(&fold(&self.summary.label));
             // Bound search work independently of the payload size. Never scan
             // an entire large clipboard entry on each keypress.
             let sample = self.sample();
@@ -385,6 +410,11 @@ impl Entry {
             }
         })
     }
+}
+
+/// A name as shown and saved: one line of limited length, or none.
+pub(super) fn clean_title(title: &str) -> Option<String> {
+    Some(one_line(title)).filter(|title| !title.is_empty())
 }
 
 fn search_sample(mime: &str, prefix: &[u8]) -> glib::Bytes {
@@ -418,6 +448,7 @@ fn build(mime: String, data: Vec<u8>, stamp_ms: i64, key: String) -> Option<Entr
         source,
         summary,
         pinned: false,
+        title: None,
         saved: None,
         search_text: OnceCell::new(),
     })
@@ -435,6 +466,7 @@ pub(super) fn read_favorite(
         return Ok(None);
     };
     let stamp_ms = index.int64(name, "stamp").unwrap_or(0).max(0);
+    let title = text("title").ok().and_then(|title| clean_title(&title));
     let number = |field: &str| {
         index
             .uint64(name, field)
@@ -472,6 +504,7 @@ pub(super) fn read_favorite(
         }
         return Ok(build(mime, head, stamp_ms, key).map(|entry| Entry {
             pinned: true,
+            title,
             saved,
             ..entry
         }));
@@ -510,6 +543,7 @@ pub(super) fn read_favorite(
         source,
         summary,
         pinned: true,
+        title,
         saved,
         search_text: OnceCell::new(),
     }))

@@ -506,6 +506,11 @@ impl App {
         ok
     }
 
+    pub fn set_title(self: &Rc<Self>, key: &str, title: &str) {
+        self.store.borrow_mut().set_title(key, title);
+        self.favorites_changed();
+    }
+
     /// Show a change at once and save it in the background.
     fn favorites_changed(self: &Rc<Self>) {
         self.prune();
@@ -537,7 +542,7 @@ impl App {
         });
     }
 
-    /// Tell about a star or a removal that was undone, once the panel is open.
+    /// Tell about a change of favorites that was undone, once the panel is open.
     fn report_failure(&self) {
         if self.store.borrow_mut().take_failure() {
             self.ui().fail();

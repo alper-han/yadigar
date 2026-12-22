@@ -101,7 +101,14 @@ menu; shot 5-item-menu
 key Down; key Down; key Down; transition key Return; shot 6-qr
 transition key Escape; menu; key Down; key Down; key Down; key Down; key Return
 status_is 'item menu stars the link' 'links=1 files=1 favorites=1'
-key Escape
+transition menu; for _ in {1..5}; do key Down; done; transition key Return
+cm type 'Quarterly report'; shot 6-naming; transition key Return; shot 6-named
+# Closing the panel gives up a name being typed.
+transition menu; for _ in {1..5}; do key Down; done; transition key Return
+cm type draft; hide
+show; key Return
+copied 'the panel opens without the naming box' 'https://example.org/demo'
+wait_until dismissed hidden
 stop_daemon
 mkdir -p "$HOME/.config/yadigar"
 printf ':root { --yd-accent: #ff0000; }\n' >"$HOME/.config/yadigar/theme.css"
@@ -112,6 +119,9 @@ status_is 'pause after a restart' 'private=on'
 show; shot 7-paused; hide
 status_is 'pause ends in time' 'private=off'
 status_is 'only favorites survive quit' 'texts=0 images=0 links=1 files=0 favorites=1'
+show; cm type 'report quart'; key Return
+copied 'a favorite is found by its name' 'https://example.org/demo'
+wait_until dismissed hidden
 wl-copy 'Merhaba dünya'; status_is 'new session captures' 'texts=1'
 show; shot 7-turkish-red-accent
 key Tab

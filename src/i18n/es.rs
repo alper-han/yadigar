@@ -67,6 +67,9 @@ catalog! {
     SessionOnly => "Solo esta sesión";
     LocalDisk => "En el disco (cifrados)";
     MenuUnpin => "Quitar de favoritos";
+    MenuTitle => "Nombre…";
+    TitleHint => "Nombre de este favorito";
+    Save => "Guardar";
     EmptyTab => "Esta pestaña está vacía";
     EmptySearch => "Sin resultados en esta pestaña";
     EmptyFavorites => "Los elementos con estrella se quedan aquí";

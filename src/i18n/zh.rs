@@ -67,6 +67,9 @@ catalog! {
     SessionOnly => "仅本次会话";
     LocalDisk => "保存到磁盘（加密）";
     MenuUnpin => "取消收藏";
+    MenuTitle => "命名…";
+    TitleHint => "为此收藏命名";
+    Save => "保存";
     EmptyTab => "此标签页为空";
     EmptySearch => "此标签页中没有搜索结果";
     EmptyFavorites => "收藏的条目会保留在这里";

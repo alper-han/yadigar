@@ -67,6 +67,9 @@ catalog! {
     SessionOnly => "لهذه الجلسة فقط";
     LocalDisk => "على القرص (مشفّرة)";
     MenuUnpin => "إزالة من المفضلة";
+    MenuTitle => "تسمية…";
+    TitleHint => "اسم هذا العنصر المفضل";
+    Save => "حفظ";
     EmptyTab => "لا يوجد شيء هنا بعد";
     EmptySearch => "لا توجد نتائج هنا";
     EmptyFavorites => "تبقى هنا العناصر المميّزة بنجمة";

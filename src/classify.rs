@@ -187,7 +187,7 @@ fn one_line_max(text: &str, limit: usize) -> String {
     out
 }
 
-fn one_line(text: &str) -> String {
+pub fn one_line(text: &str) -> String {
     one_line_max(text, LABEL_MAX)
 }
 

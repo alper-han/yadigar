@@ -293,8 +293,9 @@ impl RowWidgets {
             self.badge.add_css_class("yd-thumb");
             load_thumbnail(&self.cell, &entry, &self.thumb, &self.glyph);
         }
-        self.title.set_text(&s.label);
-        if s.kind == Kind::Code {
+        self.title
+            .set_text(entry.title.as_ref().unwrap_or(&s.label));
+        if s.kind == Kind::Code && entry.title.is_none() {
             self.title.add_css_class("yd-mono");
         } else {
             self.title.remove_css_class("yd-mono");
@@ -306,7 +307,13 @@ impl RowWidgets {
     fn update_detail(&self, entry: &Entry, lang: Lang) {
         let s = &entry.summary;
         let kind = isolate(lang, tr(lang, s.kind.msg()).to_owned());
-        let mut parts = vec![kind, s.detail.render(lang)];
+        // Below a name, what it stands for says more than its size.
+        let detail = if entry.title.is_some() && s.kind != Kind::Image {
+            isolate(lang, s.label.clone())
+        } else {
+            s.detail.render(lang)
+        };
+        let mut parts = vec![kind, detail];
         if s.kind == Kind::Image && matches!(s.detail, crate::classify::Detail::Dimensions(..)) {
             parts.push(isolate(lang, human(entry.size() as u64)));
         }
@@ -483,16 +490,15 @@ impl SquareWidgets {
             return;
         };
         let lang = app::get().lang();
-        let detail = entry.summary.detail.render(lang);
+        let mut lines: Vec<_> = entry.title.iter().cloned().collect();
+        lines.push(entry.summary.detail.render(lang));
         if matches!(
             entry.summary.detail,
             crate::classify::Detail::Dimensions(..)
         ) {
-            let size = isolate(lang, human(entry.size() as u64));
-            self.strip.set_text(&format!("{detail}\n{size}"));
-        } else {
-            self.strip.set_text(&detail);
+            lines.push(isolate(lang, human(entry.size() as u64)));
         }
+        self.strip.set_text(&lines.join("\n"));
         set_star(&self.star, &self.star_icon, entry.pinned);
         if entry.summary.kind == Kind::Image {
             load_thumbnail(&self.cell, &entry, &self.picture, &self.glyph);
@@ -520,6 +526,7 @@ fn build_square(panel: Weak<Panel>, item: &gtk::ListItem) -> Rc<SquareWidgets> {
     let strip = gtk::Label::new(None);
     strip.add_css_class("yd-strip");
     strip.set_justify(gtk::Justification::Center);
+    strip.set_ellipsize(gtk::pango::EllipsizeMode::End);
     strip.set_valign(gtk::Align::End);
     strip.set_halign(gtk::Align::Fill);
     strip.set_margin_start(6);

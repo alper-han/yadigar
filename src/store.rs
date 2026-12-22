@@ -14,7 +14,7 @@ use memchr::memmem::Finder;
 use crate::i18n::Lang;
 use crate::vault::{self, Keeper, Vault};
 pub use entry::{Content, Entry, Source, make_entry, make_rich_entry};
-use entry::{fold, read_favorite};
+use entry::{Saved, clean_title, fold, read_favorite};
 
 const MAX_TOTAL: usize = 512 * 1024 * 1024;
 const MAX_COUNT: usize = 750;
@@ -128,6 +128,8 @@ pub struct Store {
     /// Favorites no longer listed whose files still exist, to bring them back
     /// if removing them fails.
     removing: Vec<Rc<Entry>>,
+    /// Previous names of favorites, to return to if the new ones are not saved.
+    renamed: Vec<(Saved, Option<String>)>,
     failed: bool,
 }
 
@@ -144,6 +146,7 @@ impl Store {
             session_only,
             deleted: Vec::new(),
             removing: Vec::new(),
+            renamed: Vec::new(),
             failed: false,
         };
         if session_only {
@@ -222,16 +225,30 @@ impl Store {
         let vault = loaded.vault;
         let mut changed = loaded.dropped;
         let (mut drop_loaded, mut drop_known) = (Vec::new(), Vec::new());
+        let mut named_known = None;
         *self.slot(vault.keeper) = Slot::Open(vault.clone());
         for mut entry in loaded.entries {
             if let Some(i) = self.position(&entry.key) {
                 // The same content was copied again, or starred once more
                 // while the keyring was away. Only drop a saved copy when the
-                // other one has been verified.
+                // other one has been verified. The copy that stays takes over a
+                // name that only the other one has.
                 if self.entries[i].pinned {
                     match loaded.compared.get(&entry.key) {
-                        Some(Keep::Loaded) => drop_known.extend(self.entries[i].saved.clone()),
+                        Some(Keep::Loaded) => {
+                            let known = &self.entries[i];
+                            drop_known.extend(known.saved.clone());
+                            if entry.title.is_none() && known.title.is_some() {
+                                entry.set_title(known.title.clone());
+                                changed = true;
+                            }
+                        }
                         Some(Keep::Known) => {
+                            let known = &mut self.entries[i];
+                            if known.title.is_none() && entry.title.is_some() {
+                                Rc::make_mut(known).set_title(entry.title.take());
+                                named_known = known.saved.as_ref().map(|s| s.vault.clone());
+                            }
                             drop_loaded.extend(entry.saved.map(|saved| saved.name));
                             continue;
                         }
@@ -248,6 +265,9 @@ impl Store {
                 }
             }
             self.insert_sorted(Rc::new(entry));
+        }
+        if let Some(vault) = named_known {
+            self.save_order(&vault, Vec::new());
         }
         if changed || !drop_loaded.is_empty() {
             self.save_order(&vault, drop_loaded);
@@ -284,7 +304,7 @@ impl Store {
             }
             if entry.pinned {
                 // Never convert temporary stars to persistent favorites implicitly.
-                Rc::make_mut(entry).pinned = false;
+                Rc::make_mut(entry).unstar();
             }
             true
         });
@@ -353,22 +373,41 @@ impl Store {
 
     /// Apply the outcome of finished writes: withdraw stars that could not be
     /// saved, bring back favorites that could not be removed, and free the
-    /// memory of large saved ones. Returns whether any entry changed.
+    /// memory of large saved ones. A name that was not saved is taken back too.
+    /// Returns whether any entry changed.
     pub fn settle(&mut self) -> bool {
         let mut changed = false;
         let vaults: Vec<_> = self.vaults().cloned().collect();
         for vault in vaults {
+            // Ask before taking failures: once all is written, none is missed.
+            let written = !vault.unsaved();
             let failed = vault.take_failed();
-            if failed.add.is_empty() && failed.remove.is_empty() {
+            let mut renamed = Vec::new();
+            if written || failed.index {
+                (renamed, self.renamed) = std::mem::take(&mut self.renamed)
+                    .into_iter()
+                    .partition(|(saved, _)| Arc::ptr_eq(&saved.vault, &vault));
+            }
+            if !failed.index {
+                renamed.clear();
+            }
+            if failed.add.is_empty() && failed.remove.is_empty() && renamed.is_empty() {
                 continue;
             }
             for name in &failed.add {
                 self.removing.retain(|e| !e.is_saved_as(name));
                 let mut entries = self.entries.iter_mut().chain(&mut self.deleted);
                 if let Some(entry) = entries.find(|e| e.is_saved_as(name)) {
-                    let entry = Rc::make_mut(entry);
-                    entry.pinned = false;
-                    entry.saved = None;
+                    Rc::make_mut(entry).unstar();
+                    self.failed = true;
+                    changed = true;
+                }
+            }
+            // From the last name back to the first.
+            for (saved, title) in renamed.into_iter().rev() {
+                let mut entries = self.entries.iter_mut().chain(&mut self.deleted);
+                if let Some(entry) = entries.find(|e| e.is_saved_as(&saved.name)) {
+                    Rc::make_mut(entry).set_title(title);
                     self.failed = true;
                     changed = true;
                 }
@@ -567,11 +606,24 @@ impl Store {
         };
         let favorite = self.entries[i].clone();
         let entry = Rc::make_mut(&mut self.entries[i]);
-        entry.pinned = false;
+        entry.unstar();
         entry.source = source;
-        entry.saved = None;
         self.remove_saved(favorite);
         self.trim();
+    }
+
+    /// Name a favorite; an empty name takes the old one away. Saved by `save`.
+    pub fn set_title(&mut self, key: &str, title: &str) {
+        let title = clean_title(title);
+        let known = self.position(key).map(|i| &mut self.entries[i]);
+        let Some(entry) = known.filter(|e| e.pinned && e.title != title) else {
+            return;
+        };
+        let previous = Rc::make_mut(entry).set_title(title);
+        if let Some(saved) = entry.saved.clone() {
+            self.queue(&saved.vault, None, Vec::new());
+            self.renamed.push((saved, previous));
+        }
     }
 
     pub fn clear_unpinned(&mut self) {
@@ -691,11 +743,20 @@ mod tests {
         let rich = make_rich_entry(PLAIN_UTF8, b"rich words".to_vec(), html.to_vec(), 2).unwrap();
         star(&mut store, rich);
         let large = format!("{secret}{}", "x".repeat(3 * DESCRIBE_BYTES));
-        star(&mut store, text(&large, 3));
+        let named = star(&mut store, text(&large, 3));
+        store.set_title(&named, "private name");
+        store.flush();
 
-        let mut needles: Vec<Vec<u8>> = ["horse", "rich words", "text/plain", "yadigar", "stamp"]
-            .map(|s| s.as_bytes().to_vec())
-            .into();
+        let mut needles: Vec<Vec<u8>> = [
+            "horse",
+            "rich words",
+            "text/plain",
+            "yadigar",
+            "private name",
+            "stamp",
+        ]
+        .map(|s| s.as_bytes().to_vec())
+        .into();
         for data in [secret.as_bytes(), large.as_bytes()] {
             for digest in [
                 key_of(PLAIN_UTF8, data),
@@ -722,6 +783,123 @@ mod tests {
         }
         assert_eq!(open(&dir, false).counts()[4], 3);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn favorites_keep_their_names() {
+        let dir = config::temp_dir();
+        let mut store = open(&dir, false);
+        let title = |store: &Store, key: &str| store.get(key).unwrap().title.clone();
+        let small = star(&mut store, text("small", 1));
+        let large = star(&mut store, text(&"x".repeat(2 * DESCRIBE_BYTES), 2));
+        store.ingest(text("plain", 3));
+        let plain = text("plain", 3).key;
+        store.set_title(&small, "  Çay\n\tlistesi ");
+        store.set_title(&large, &"n".repeat(300));
+        store.set_title(&plain, "no star, no name");
+        assert_eq!(title(&store, &plain), None);
+        store.flush();
+        assert!(!store.take_failure());
+
+        let mut store = open(&dir, false);
+        assert_eq!(title(&store, &small).as_deref(), Some("Çay listesi"));
+        assert_eq!(title(&store, &large).unwrap().chars().count(), 200);
+        for (query, found) in [
+            ("listesi çay", 1),
+            ("small", 1),
+            ("çay small", 1),
+            ("cay", 0),
+        ] {
+            assert_eq!(store.sections(query, Lang::Tr, |_, _| {})[4], found);
+        }
+        // Searched before: the new name must be found, not the old one.
+        store.set_title(&small, "Kahve");
+        assert_eq!(store.sections("kahve", Lang::Tr, |_, _| {})[4], 1);
+        assert_eq!(store.sections("çay", Lang::Tr, |_, _| {})[4], 0);
+        store.set_title(&large, " ");
+        store.delete(&small);
+        assert_eq!(store.undo_delete().as_ref(), Some(&small));
+        store.flush();
+        let mut store = open(&dir, false);
+        assert_eq!(title(&store, &small).as_deref(), Some("Kahve"));
+        assert_eq!(title(&store, &large), None);
+
+        // A name goes with its star.
+        store.unpin(&small, store.get(&small).unwrap().reload().unwrap());
+        assert_eq!(title(&store, &small), None);
+        assert_eq!(store.sections("kahve", Lang::Tr, |_, _| {}), [0; 5]);
+        store.pin(&small).unwrap();
+        store.flush();
+        assert_eq!(title(&open(&dir, false), &small), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_name_that_is_not_saved_returns_to_the_old_one() {
+        let dir = config::temp_dir();
+        let mut store = open(&dir, false);
+        let title = |store: &Store, key: &str| store.get(key).unwrap().title.clone();
+        let key = star(&mut store, text("item", 1));
+        store.set_title(&key, "saved");
+        store.flush();
+        let index = dir.join("vault-local").join("index");
+        let written = fs::read(&index).unwrap();
+        fs::remove_file(&index).unwrap();
+        fs::create_dir(&index).unwrap();
+        store.set_title(&key, "first");
+        store.set_title(&key, "second");
+        assert_eq!(title(&store, &key).as_deref(), Some("second"));
+        store.flush();
+        assert!(store.take_failure());
+        assert_eq!(title(&store, &key).as_deref(), Some("saved"));
+        assert!(!store.settle(), "one failure is told once");
+        // Nothing of the failure is left for the next name.
+        fs::remove_dir(&index).unwrap();
+        fs::write(&index, written).unwrap();
+        store.set_title(&key, "third");
+        store.flush();
+        assert!(!store.take_failure());
+        assert_eq!(title(&open(&dir, false), &key).as_deref(), Some("third"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn merging_vaults_keeps_a_name_that_one_copy_has() {
+        for (strong_name, basic_name, damaged, expected) in [
+            ("strong", "", false, "strong"),
+            ("", "basic", false, "basic"),
+            ("strong", "basic", false, "strong"),
+            ("strong", "", true, "strong"),
+            ("strong", "basic", true, "basic"),
+        ] {
+            let dir = config::temp_dir();
+            let mut store = open(&dir, false);
+            store.attach(load_vault(&dir, Keeper::Keyring, &KEYRING).unwrap());
+            let image = || make_entry("image/png", noise(2 * DESCRIBE_BYTES), 1).unwrap();
+            let key = star(&mut store, image());
+            store.set_title(&key, strong_name);
+            let strong = file_of(&store, &key);
+            store.detach(Keeper::Keyring);
+            star(&mut store, image());
+            store.set_title(&key, basic_name);
+            store.flush();
+            if damaged {
+                let mut bytes = fs::read(&strong).unwrap();
+                *bytes.last_mut().unwrap() ^= 1;
+                fs::write(&strong, bytes).unwrap();
+            }
+            let mut loaded = load_vault(&dir, Keeper::Keyring, &KEYRING).unwrap();
+            loaded.compare(store.duplicates(&loaded));
+            store.attach(loaded);
+            store.flush();
+            let mut reopened = open(&dir, false);
+            reopened.attach(load_vault(&dir, Keeper::Keyring, &KEYRING).unwrap());
+            for store in [&store, &reopened] {
+                assert_eq!(store.counts()[4], 1);
+                assert_eq!(store.get(&key).unwrap().title.as_deref(), Some(expected));
+            }
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

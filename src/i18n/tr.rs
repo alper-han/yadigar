@@ -67,6 +67,9 @@ catalog! {
     SessionOnly => "Yalnızca bu oturum";
     LocalDisk => "Diskte (şifreli)";
     MenuUnpin => "Favorilerden çıkar";
+    MenuTitle => "Ad ver…";
+    TitleHint => "Bu favoriye bir ad ver";
+    Save => "Kaydet";
     EmptyTab => "Bu sekme henüz boş";
     EmptySearch => "Bu sekmede sonuç yok";
     EmptyFavorites => "Yıldızladığın kayıtlar burada kalır";

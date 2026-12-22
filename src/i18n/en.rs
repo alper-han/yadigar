@@ -67,6 +67,9 @@ catalog! {
     SessionOnly => "This session only";
     LocalDisk => "On disk (encrypted)";
     MenuUnpin => "Remove from favorites";
+    MenuTitle => "Name…";
+    TitleHint => "Name this favorite";
+    Save => "Save";
     EmptyTab => "This tab is empty";
     EmptySearch => "No results in this tab";
     EmptyFavorites => "Starred items stay here";

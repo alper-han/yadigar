@@ -1,7 +1,7 @@
 //! Panel contents: header, search, tabs, item grid, hints and preview page.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -126,6 +126,87 @@ struct PreviewPage {
     close: gtk::Button,
 }
 
+/// Asks for the name of a favorite, above the list.
+struct Naming {
+    layer: gtk::Box,
+    frame: gtk::Box,
+    text: gtk::Text,
+    save: gtk::Button,
+    save_label: gtk::Label,
+    cancel: gtk::Button,
+    cancel_label: gtk::Label,
+    key: RefCell<String>,
+}
+
+impl Naming {
+    fn new() -> Self {
+        let layer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        layer.set_visible(false);
+        let frame = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        frame.add_css_class("yd-menu-box");
+        frame.add_css_class("yd-naming");
+        frame.set_halign(gtk::Align::Center);
+        frame.set_valign(gtk::Align::Center);
+        frame.set_vexpand(true);
+        frame.set_size_request(290, -1);
+        let field = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        field.add_css_class("yd-search");
+        let text = gtk::Text::builder()
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .max_length(100)
+            .truncate_multiline(true)
+            .build();
+        field.append(&text);
+        frame.append(&field);
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        buttons.set_homogeneous(true);
+        let (save_hint, save_label) = key_hint("Enter");
+        let save = plain_button(&save_hint, "yd-action");
+        let (cancel_hint, cancel_label) = key_hint("Esc");
+        let cancel = plain_button(&cancel_hint, "yd-action");
+        buttons.append(&save);
+        buttons.append(&cancel);
+        frame.append(&buttons);
+        layer.append(&frame);
+        Self {
+            layer,
+            frame,
+            text,
+            save,
+            save_label,
+            cancel,
+            cancel_label,
+            key: RefCell::default(),
+        }
+    }
+}
+
+/// Close something drawn above the panel with a click beside its `frame`.
+fn close_outside(
+    layer: &impl IsA<gtk::Widget>,
+    frame: &gtk::Box,
+    panel: Weak<Panel>,
+    close: fn(&Panel),
+) {
+    let outside = gtk::GestureClick::new();
+    outside.set_button(0);
+    let (weak, frame) = (layer.as_ref().downgrade(), frame.clone());
+    outside.connect_pressed(move |gesture, _, x, y| {
+        let (Some(p), Some(layer)) = (panel.upgrade(), weak.upgrade()) else {
+            return;
+        };
+        let inside = layer
+            .pick(x, y, gtk::PickFlags::DEFAULT)
+            .is_some_and(|w| w == frame || w.is_ancestor(&frame));
+        if !inside {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            close(&p);
+        }
+    });
+    layer.add_controller(outside);
+}
+
 pub struct Panel {
     pub root: gtk::Overlay,
     heading: gtk::Label,
@@ -164,6 +245,7 @@ pub struct Panel {
     menu_box: gtk::Box,
     menu_rows: RefCell<Vec<gtk::Button>>,
     menu_index: Cell<usize>,
+    naming: Naming,
     preview: PreviewPage,
     tab: Cell<usize>,
     delete_down: Cell<bool>,
@@ -336,7 +418,7 @@ impl Panel {
         deleted_label.set_hexpand(true);
         deleted_label.set_xalign(0.0);
         let (undo_hint, undo_label) = key_hint("Ctrl+Z");
-        let undo_button = plain_button(&undo_hint, "yd-undo");
+        let undo_button = plain_button(&undo_hint, "yd-action");
         undo.append(&deleted_label);
         undo.append(&undo_button);
         footer.append(&hints);
@@ -353,6 +435,9 @@ impl Panel {
         menu_box.set_size_request(232, -1);
         menu_layer.put(&menu_box, 0.0, 0.0);
         root.add_overlay(&menu_layer);
+
+        let naming = Naming::new();
+        root.add_overlay(&naming.layer);
 
         // Preview page
         let preview_root = gtk::Box::new(gtk::Orientation::Vertical, 18);
@@ -427,6 +512,7 @@ impl Panel {
             menu_box,
             menu_rows: RefCell::new(Vec::new()),
             menu_index: Cell::new(0),
+            naming,
             preview: PreviewPage {
                 root: preview_root,
                 title: preview_title,
@@ -513,24 +599,21 @@ impl Panel {
             });
         }
 
-        // A click beside the item menu closes it.
-        let outside = gtk::GestureClick::new();
-        outside.set_button(0);
-        let weak = Rc::downgrade(self);
-        outside.connect_pressed(move |gesture, _, x, y| {
-            let Some(p) = weak.upgrade() else {
-                return;
-            };
-            let inside = p
-                .menu_layer
-                .pick(x, y, gtk::PickFlags::DEFAULT)
-                .is_some_and(|w| w == p.menu_box || w.is_ancestor(&p.menu_box));
-            if !inside {
-                gesture.set_state(gtk::EventSequenceState::Claimed);
-                p.close_menu();
-            }
-        });
-        self.menu_layer.add_controller(outside);
+        let weak = || Rc::downgrade(self);
+        close_outside(&self.menu_layer, &self.menu_box, weak(), Self::close_menu);
+        let naming = &self.naming;
+        close_outside(&naming.layer, &naming.frame, weak(), Self::close_naming);
+        for (button, action) in [
+            (&naming.save, Self::save_title as fn(&Self)),
+            (&naming.cancel, Self::close_naming),
+        ] {
+            let weak = weak();
+            button.connect_clicked(move |_| {
+                if let Some(p) = weak.upgrade() {
+                    action(&p);
+                }
+            });
+        }
     }
 
     pub fn focus_search(&self) {
@@ -556,6 +639,7 @@ impl Panel {
             p.popdown();
         }
         self.close_menu();
+        self.close_naming();
     }
 
     fn lang(&self) -> Lang {
@@ -648,6 +732,10 @@ impl Panel {
             }
             if self.menu_open() && self.selected().is_none_or(|e| store.get(&e.key).is_none()) {
                 self.close_menu();
+            }
+            let named = store.get(&self.naming.key.borrow()).cloned();
+            if !named.is_some_and(|entry| entry.pinned) {
+                self.close_naming();
             }
             drop(store);
             self.relabel_static();
@@ -1041,9 +1129,43 @@ impl Panel {
     }
 
     pub fn close_menu(&self) {
-        if self.menu_layer.is_visible() {
+        if self.menu_layer.get_visible() {
             self.menu_layer.set_visible(false);
             self.menu_rows.borrow_mut().clear();
+            self.focus_search();
+        }
+    }
+
+    pub fn edit_title(&self, key: &str) {
+        let app = app::get();
+        let Some(entry) = app.store.borrow().get(key).cloned() else {
+            return;
+        };
+        let (lang, naming) = (app.lang(), &self.naming);
+        naming.key.replace(key.to_owned());
+        naming.save_label.set_text(tr(lang, Msg::Save));
+        naming.cancel_label.set_text(tr(lang, Msg::Cancel));
+        let hint = tr(lang, Msg::TitleHint);
+        naming.text.set_placeholder_text(Some(hint));
+        naming.text.set_text(entry.title.as_deref().unwrap_or(""));
+        naming.layer.set_visible(true);
+        naming.text.grab_focus();
+        naming.text.select_region(0, -1);
+    }
+
+    fn save_title(&self) {
+        let key = self.naming.key.take();
+        let title = self.naming.text.text();
+        self.close_naming();
+        app::get().set_title(&key, &title);
+    }
+
+    fn close_naming(&self) {
+        // Also while the window is hidden, when nothing in it counts as visible.
+        if self.naming.layer.get_visible() {
+            self.naming.layer.set_visible(false);
+            self.naming.key.take();
+            self.naming.text.set_text("");
             self.focus_search();
         }
     }
@@ -1195,6 +1317,16 @@ impl Panel {
                 return glib::Propagation::Stop;
             }
             return glib::Propagation::Proceed;
+        }
+        if self.naming.layer.is_visible() {
+            match key {
+                Key::Escape => self.close_naming(),
+                _ if enter => self.save_title(),
+                // Keep the focus: nothing below can be used now.
+                Key::Tab | Key::KP_Tab | Key::ISO_Left_Tab => {}
+                _ => return glib::Propagation::Proceed,
+            }
+            return glib::Propagation::Stop;
         }
         if self.menu_open() {
             let count = self.menu_rows.borrow().len();

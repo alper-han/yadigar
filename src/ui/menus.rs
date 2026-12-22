@@ -111,6 +111,7 @@ pub fn fill_item(panel: &Rc<Panel>, column: &gtk::Box, entry: &Entry) -> Vec<gtk
     }
     if entry.pinned {
         actions.push(("star", Msg::MenuUnpin, |p, k| p.set_pinned(k, false)));
+        actions.push(("edit", Msg::MenuTitle, |p, k| p.edit_title(k)));
     } else {
         actions.push(("star", app::get().star_label(), |p, k| {
             p.set_pinned(k, true)

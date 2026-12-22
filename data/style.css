@@ -293,7 +293,7 @@ button.yd-icon.yd-star.yd-float.yd-on {
   font-size: 12px;
 }
 
-button.yd-undo {
+button.yd-action {
   background: none;
   border: none;
   border-radius: 9px;
@@ -302,8 +302,8 @@ button.yd-undo {
   padding: 0 4px;
 }
 
-button.yd-undo .yd-hint,
-button.yd-undo:hover .yd-key {
+button.yd-action .yd-hint,
+button.yd-action:hover .yd-key {
   color: var(--yd-accent);
 }
 
@@ -380,6 +380,23 @@ popover.yd-menu scrollbar slider {
 popover.yd-menu button image,
 .yd-menu-box button image {
   color: var(--yd-accent);
+}
+
+.yd-naming {
+  padding: 14px;
+}
+
+.yd-naming .yd-search {
+  background-color: var(--yd-surface);
+  padding: 0 14px;
+}
+
+.yd-naming .yd-key {
+  background-color: var(--yd-surface);
+}
+
+.yd-naming button:hover {
+  background-color: color-mix(in srgb, var(--yd-accent) 15%, transparent);
 }
 
 .yd-menu-heading {
