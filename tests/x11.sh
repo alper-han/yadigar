@@ -114,6 +114,12 @@ copied 'selection stays on the same entry' 'keep this ıİçş'
 copied 'X11 bare text/plain preserves Unicode' 'keep this ıİçş' -target text/plain
 wait_until dismissed hidden
 pass 'copy dismisses panel'
+python3 "$test_dir/xwindows.py" secret &
+owner_pid=$!
+sleep .5
+status_is 'a copy marked as secret is not recorded' 'texts=2'
+kill "$owner_pid"; wait "$owner_pid" || :
+owner_pid=''
 yd clear
 status_is 'clear while hidden' 'texts=0 images=0 links=0 files=0 favorites=0'
 idle_sample 'X11 hidden after clear'
@@ -131,6 +137,12 @@ show; key Return
 copied 'panel works after its window was released' 'opened again'
 wait_until dismissed hidden
 yd clear; status_is cleared texts=0
+
+# X11 owners send large data in pieces, and xclip answers every request with it.
+{ printf '\x89PNG\r\n\x1a\n'; head -c 3000000 /dev/urandom; } >"$HOME/large.png"
+xclip -selection clipboard -target image/png <"$HOME/large.png"
+status_is 'large image captured' 'images=1'
+yd clear; status_is cleared images=0
 
 # A long unbroken paragraph used to block the GTK command receiver for seconds.
 head -c 65536 /dev/zero | tr '\0' x >"$HOME/long"

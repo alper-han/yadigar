@@ -9,6 +9,11 @@ use gtk::{gdk, gio, glib};
 use super::{CHUNK, Choice, GATE, MAX_ITEM, READ_TIMEOUT, Transfer, append};
 use crate::backend::Backend;
 
+/// GDK leaves out X11 targets without a slash, so ask for this one by name.
+/// xclip answers any request with its data: read it all and check the value.
+const SECRET_HINT: &str = "x-kde-passwordManagerHint";
+const SECRET: &[u8] = b"secret";
+
 async fn read_all(
     clipboard: &gdk::Clipboard,
     mime: &str,
@@ -72,16 +77,25 @@ pub fn start(display: &gdk::Display, backend: Backend) {
         let clipboard = clipboard.clone();
         pending.replace(Some(glib::spawn_future_local(async move {
             let deadline = std::time::Instant::now() + READ_TIMEOUT;
+            let left = || deadline.saturating_duration_since(std::time::Instant::now());
+            if backend == Backend::X11 {
+                let mark = read_all(&clipboard, SECRET_HINT, &transfer, MAX_ITEM);
+                match glib::future_with_timeout(left(), mark).await {
+                    Ok(Some(mark)) if mark == SECRET => return,
+                    Ok(_) => {}
+                    // Without an answer the copy may be a secret.
+                    Err(_) => return,
+                }
+            }
             let read = read_all(&clipboard, &mime, &transfer, MAX_ITEM);
-            let data = glib::future_with_timeout(READ_TIMEOUT, read)
+            let data = glib::future_with_timeout(left(), read)
                 .await
                 .ok()
                 .flatten()
                 .unwrap_or_default();
             let formatted = if let Some(html) = html.filter(|_| transfer.current()) {
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
                 let read = read_all(&clipboard, &html, &transfer, MAX_ITEM - data.len());
-                glib::future_with_timeout(left, read).await.ok().flatten()
+                glib::future_with_timeout(left(), read).await.ok().flatten()
             } else {
                 None
             };
