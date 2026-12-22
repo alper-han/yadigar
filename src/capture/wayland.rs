@@ -7,8 +7,9 @@ use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use gtk::glib;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_registry, wl_seat};
@@ -25,10 +26,22 @@ use wayland_protocols_wlr::data_control::v1::client::{
 use super::{CHUNK, Choice, MAX_ITEM, READ_TIMEOUT, Transfer, append};
 use crate::backend::Proto;
 
+/// Seconds between connection attempts; the last delay repeats.
+const RETRY: [u64; 5] = [1, 2, 5, 10, 30];
+
 static FAILED: AtomicBool = AtomicBool::new(false);
 
 pub fn failed() -> bool {
     FAILED.load(Ordering::Relaxed)
+}
+
+/// Report whether the state changed, after asking the panel to show it.
+fn set_failed(failed: bool) -> bool {
+    let changed = FAILED.swap(failed, Ordering::Relaxed) != failed;
+    if changed {
+        glib::idle_add_once(|| crate::app::get().refresh());
+    }
+    changed
 }
 
 #[derive(Clone, PartialEq)]
@@ -272,7 +285,7 @@ data_control!(
     wlr_offer
 );
 
-fn run(proto: Proto) -> Result<(), Box<dyn std::error::Error>> {
+fn run(proto: Proto, connected: impl FnOnce()) -> Result<(), Box<dyn std::error::Error>> {
     let conn = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<State>(&conn)?;
     let qh = queue.handle();
@@ -297,23 +310,39 @@ fn run(proto: Proto) -> Result<(), Box<dyn std::error::Error>> {
     };
     queue.roundtrip(&mut state)?;
     state.armed = true;
+    connected();
     while !state.finished {
         queue.blocking_dispatch(&mut state)?;
     }
     Err("data control device finished".into())
 }
 
+/// The monitor has its own connection: it can end while the panel keeps running.
+fn watch(proto: Proto) {
+    let mut attempt = 0;
+    loop {
+        let result = run(proto, || {
+            attempt = 0;
+            if set_failed(false) {
+                eprintln!("yadigar: clipboard monitor reconnected");
+            }
+        });
+        if let Err(e) = result
+            && set_failed(true)
+        {
+            eprintln!("yadigar: clipboard monitor stopped: {e}");
+        }
+        thread::sleep(Duration::from_secs(RETRY[attempt]));
+        attempt = (attempt + 1).min(RETRY.len() - 1);
+    }
+}
+
 pub fn start(proto: Proto) {
     let spawned = thread::Builder::new()
         .name("yadigar-watch".into())
-        .spawn(move || {
-            if let Err(e) = run(proto) {
-                FAILED.store(true, Ordering::Relaxed);
-                eprintln!("yadigar: clipboard monitor stopped: {e}");
-            }
-        });
+        .spawn(move || watch(proto));
     if let Err(e) = spawned {
-        FAILED.store(true, Ordering::Relaxed);
+        set_failed(true);
         eprintln!("yadigar: clipboard monitor: {e}");
     }
 }

@@ -23,7 +23,7 @@ isolate() {
     trap cleanup EXIT
     trap 'exit 130' INT TERM HUP
     mkdir -p "$HOME/.config/gtk-4.0"
-    printf '[Settings]\ngtk-font-name=DejaVu Sans 10\ngtk-enable-animations=false\n' >"$HOME/.config/gtk-4.0/settings.ini"
+    printf '[Settings]\ngtk-font-name=DejaVu Sans 10\ngtk-enable-animations=false\ngtk-cursor-blink=false\n' >"$HOME/.config/gtk-4.0/settings.ini"
     if [[ $backend == x11 ]]; then start_x "${screen:-1024x768}"; fi
     return
   fi
@@ -83,7 +83,7 @@ EOF
 
 cleanup() {
   local pid
-  for pid in "${owner_pid:-}" "${daemon_pid:-}" "${sway_pid:-}" "${weston_pid:-}" "${x_pid:-}"; do
+  for pid in "${owner_pid:-}" "${daemon_pid:-}" "${proxy_pid:-}" "${keyring_pid:-}" "${sway_pid:-}" "${weston_pid:-}" "${x_pid:-}"; do
     if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi
   done
   wait 2>/dev/null || true

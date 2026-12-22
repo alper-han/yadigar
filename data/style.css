@@ -269,6 +269,19 @@ button.yd-icon.yd-star.yd-float.yd-on {
   color: var(--yd-error);
 }
 
+.yd-notice {
+  background-color: var(--yd-surface);
+  border-radius: 12px;
+  color: var(--yd-muted);
+  font-size: 13px;
+  padding: 8px 14px;
+}
+
+.yd-notice.yd-alert {
+  background-color: color-mix(in srgb, var(--yd-error) 14%, transparent);
+  color: var(--yd-error);
+}
+
 .yd-empty-icon {
   color: var(--yd-accent);
 }

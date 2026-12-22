@@ -89,6 +89,7 @@ messages! {
     EmptySearch => "No results in this tab", "Bu sekmede sonuç yok";
     EmptyFavorites => "Starred items stay here", "Yıldızladığın kayıtlar burada kalır";
     EmptyPrivate => "Private mode is on; nothing is recorded", "Gizli mod açık, geçmiş kaydedilmiyor";
+    CaptureLost => "New copies aren’t being saved. Reconnecting…", "Yeni kopyaladıkların kaydedilmiyor. Yeniden bağlanılıyor…";
     Preview => "Preview", "Önizleme";
     QrCode => "QR code", "QR kod";
     NoPreview => "No preview", "Önizleme yok";

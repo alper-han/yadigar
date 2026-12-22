@@ -96,6 +96,7 @@ pub struct Panel {
     pub root: gtk::Overlay,
     heading: gtk::Label,
     header_state: Cell<Option<(Lang, bool, u32)>>,
+    notice: gtk::Label,
     private: Chip,
     close: gtk::Button,
     retention_button: gtk::MenuButton,
@@ -198,6 +199,14 @@ impl Panel {
         search_clear.set_visible(false);
         search_box.append(&search_clear);
         content.append(&search_box);
+
+        let notice = gtk::Label::new(None);
+        notice.add_css_class("yd-notice");
+        notice.add_css_class("yd-alert");
+        notice.set_wrap(true);
+        notice.set_xalign(0.0);
+        notice.set_visible(false);
+        content.append(&notice);
 
         // Tabs
         let tab_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -342,6 +351,7 @@ impl Panel {
             },
             close: close_button,
             header_state: Cell::new(None),
+            notice,
             retention_button,
             clear_button,
             retention_label,
@@ -714,11 +724,20 @@ impl Panel {
         self.focus_search();
     }
 
+    fn update_notice(&self, app: &app::App) {
+        let lost = crate::capture::wayland::failed();
+        if lost {
+            self.notice.set_text(tr(app.lang(), Msg::CaptureLost));
+        }
+        self.notice.set_visible(lost);
+    }
+
     /// Fill the grid for the current tab and query.
     fn populate(&self, keep: bool) {
         let app = app::get();
         let lang = app.lang();
         let tab = self.tab.get();
+        self.update_notice(&app);
         let query = self.search.text();
         let mut items = Vec::new();
         let counts = app.store.borrow().sections(&query, lang, |section, entry| {

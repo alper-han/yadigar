@@ -191,4 +191,35 @@ rm "$HOME/.config/yadigar/config.ini"
 start_daemon
 status_is 'disk favorite still intact' 'links=1 files=0 favorites=1'
 stop_daemon
+
+printf '[yadigar]\ntab=0\n' >"$HOME/.local/state/yadigar/state.ini"
+
+# The monitor has its own connection. Losing only that one must be visible and temporary.
+python3 "$test_dir/wlproxy.py" "$WAYLAND_DISPLAY" monitor-proxy "$HOME/cut" &
+proxy_pid=$!
+wait_until proxy test -S "$XDG_RUNTIME_DIR/monitor-proxy"
+# Compare the 360x520 output below the search field, whose caret can come and go.
+below_search() { grim -g '0,135 360x385' "$HOME/$1.png"; }
+same_as() { below_search after && cmp -s "$HOME/$1.png" "$HOME/after.png"; }
+differs_from() { below_search after && ! cmp -s "$HOME/$1.png" "$HOME/after.png"; }
+for lang in en tr; do
+  start_daemon WAYLAND_DISPLAY=monitor-proxy LANGUAGE="$lang"
+  status_is "$lang monitor through its own connection" "capture=$capture"
+  wl-copy "before $lang"; status_is 'recorded before the loss' 'texts=1'
+  show; sleep .3; below_search recording
+  touch "$HOME/cut"
+  status_is 'lost monitor is reported' 'capture=unavailable'
+  wait_until notice differs_from recording; shot "18-not-recording-$lang"
+  pass 'panel shows that recording stopped'
+  sleep 1.5
+  has_status 'capture=unavailable' || fail 'recovered without a compositor'
+  rm "$HOME/cut"
+  status_is 'monitor reconnects' "capture=$capture"
+  wait_until 'notice removed' same_as recording
+  pass 'panel notice disappears'
+  wl-copy "after $lang"; status_is 'recorded after reconnecting' 'texts=2'
+  (( $(grep -c 'clipboard monitor stopped' "$HOME/yadigar.log") == 1 )) || fail 'expected one monitor diagnostic'
+  : >"$HOME/yadigar.log"
+  stop_daemon
+done
 printf 'passed=%d failed=0\n' "$passed"
