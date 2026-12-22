@@ -149,6 +149,18 @@ Yadigar never waits for the keyring: history, search and copying work without it
 </details>
 
 <details>
+<summary>How do I back up favorites or move them to another computer?</summary>
+
+```sh
+yadigar backup favorites.ydb
+yadigar restore favorites.ydb
+```
+
+Yadigar must be running, and its keyring, if any, unlocked. This doesn’t work with **This session only**. The file is encrypted with a password you choose; **without it, the backup can’t be opened.** Restoring only adds favorites, and an existing file is never overwritten.
+
+</details>
+
+<details>
 <summary>What happens to saved favorites in session-only mode?</summary>
 
 Saved favorites stay on disk but are hidden. New favorites are kept in memory until Yadigar quits. Switching back restores saved favorites and turns temporary ones into ordinary history without saving them.

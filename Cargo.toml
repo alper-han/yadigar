@@ -15,16 +15,24 @@ memchr = "2"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
-rustix = { version = "1", features = ["event", "fs", "process", "rand"] }
+rustix = { version = "1", features = ["event", "fs", "process", "rand", "stdio", "termios"] }
 qrcodegen = "1.8"
 sha2 = { version = "0.11", default-features = false }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
 aead-stream = { version = "0.6", default-features = false, features = ["alloc"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 zstd = { version = "0.14", default-features = false }
 glib-unix = "0.22"
 
 [build-dependencies]
 glib-build-tools = "0.22"
+
+# Deriving a key from a password is slow on purpose, and far slower without this.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 lto = "fat"

@@ -5,6 +5,7 @@
 mod actions;
 mod app;
 mod backend;
+mod backup;
 mod capture;
 mod classify;
 mod config;
@@ -12,6 +13,7 @@ mod highlight;
 mod i18n;
 mod keyring;
 mod normalize;
+mod password;
 mod preview;
 mod store;
 mod theme;
@@ -37,6 +39,9 @@ Commands:
   private on [5m|2h]|off|toggle
                          Pause recording, for a while if given, or resume
   private next           Do not record the next copy
+  backup FILE            Save all favorites to a new file, encrypted with a password
+  restore FILE           Add the favorites of such a file; the present ones stay
+                         Both read the password from the terminal or standard input
   clear                  Forget the session history (favorites stay)
   status                 Print the capture backend, item counts and protection of favorites
   quit                   Stop Yadigar; the session history is forgotten
@@ -52,6 +57,9 @@ enum Command {
     Status,
     Quit,
     Private(Private),
+    /// The file is the next argument.
+    Backup,
+    Restore,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -115,6 +123,15 @@ impl Command {
                     _ => return None,
                 })
             }
+            // An unknown option is no file name.
+            [word, path] if !path.as_ref().as_encoded_bytes().starts_with(b"-") => {
+                match word.as_ref().to_str()? {
+                    _ if path.as_ref().is_empty() => return None,
+                    "backup" => Self::Backup,
+                    "restore" => Self::Restore,
+                    _ => return None,
+                }
+            }
             [word, on, time] if word.as_ref() == "private" && on.as_ref() == "on" => {
                 Self::Private(Private::parse_time(time.as_ref().to_str()?)?)
             }
@@ -147,6 +164,10 @@ fn without_instance(command: Command) -> Option<glib::ExitCode> {
             eprintln!("yadigar: not running");
             Some(glib::ExitCode::FAILURE)
         }
+        Command::Backup | Command::Restore => {
+            eprintln!("yadigar: not running; start it first");
+            Some(glib::ExitCode::FAILURE)
+        }
         Command::Hide | Command::Clear | Command::Quit => Some(glib::ExitCode::SUCCESS),
         Command::Private(private) => Some(match config::set_private(private.pause()) {
             Ok(()) => glib::ExitCode::SUCCESS,
@@ -159,8 +180,17 @@ fn without_instance(command: Command) -> Option<glib::ExitCode> {
     }
 }
 
+/// Make the path absolute, and pass the password on through standard input.
+fn prepare_backup(command: Command, path: &mut String) -> std::io::Result<()> {
+    *path = std::path::absolute(&path)?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| vault::invalid())?;
+    password::pass_on(command == Command::Backup)
+}
+
 fn main() -> glib::ExitCode {
-    let Ok(argv) = std::env::args_os()
+    let Ok(mut argv) = std::env::args_os()
         .map(|s| s.into_string())
         .collect::<Result<Vec<_>, _>>()
     else {
@@ -221,6 +251,13 @@ fn main() -> glib::ExitCode {
         }
     };
 
+    if matches!(command, Command::Backup | Command::Restore)
+        && let Err(e) = prepare_backup(command, &mut argv[2])
+    {
+        eprintln!("yadigar: {e}");
+        return glib::ExitCode::FAILURE;
+    }
+
     let application = gtk::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
@@ -267,8 +304,14 @@ mod tests {
         ] {
             assert_eq!(Command::parse(args), Some(Command::Private(private)));
         }
+        assert_eq!(Command::parse(&["backup", "a b"]), Some(Command::Backup));
+        assert_eq!(Command::parse(&["restore", "./-x"]), Some(Command::Restore));
         for args in [
             &["private"][..],
+            &["backup"],
+            &["backup", ""],
+            &["restore", "--help"],
+            &["backup", "a", "b"],
             &["private", "yes"],
             &["private", "on", "0m"],
             &["private", "on", "1441m"],

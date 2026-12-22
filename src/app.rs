@@ -1,5 +1,6 @@
 //! Primary-instance state, commands and history operations.
 
+mod backup;
 mod keys;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -705,6 +706,13 @@ pub fn command(command: crate::Command, line: &gio::ApplicationCommandLine) -> g
             if !app.set_private(private.pause()) {
                 line.printerr_literal("yadigar: could not change private mode\n");
                 return glib::ExitCode::FAILURE;
+            }
+        }
+        Command::Backup | Command::Restore => {
+            let path = line.arguments().get(2).map(std::path::PathBuf::from);
+            match path.filter(|path| path.is_absolute()) {
+                Some(path) => app.run_backup(command == Command::Restore, path, line),
+                None => return glib::ExitCode::from(2),
             }
         }
         Command::Clear => app.clear(),

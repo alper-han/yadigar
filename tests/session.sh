@@ -261,6 +261,9 @@ check_cli() {
   rc=0
   yd clear all >/dev/null 2>&1 || rc=$?
   expect 'invalid destructive command' 2 "$rc"
+  rc=0
+  printf 'pass\n' | yd backup "$HOME/offline.ydb" 2>/dev/null || rc=$?
+  expect 'no backup without the daemon' 1 "$rc"
   yd private on
   [[ -f $XDG_RUNTIME_DIR/yadigar/private ]] || fail 'offline privacy flag'
   yd private toggle

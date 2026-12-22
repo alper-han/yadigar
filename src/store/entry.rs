@@ -138,7 +138,8 @@ impl Content {
         })
     }
 
-    pub(super) fn stored(&self) -> &glib::Bytes {
+    /// The bytes that a file keeps, with the formatting.
+    pub fn stored(&self) -> &glib::Bytes {
         self.rich.as_ref().unwrap_or(&self.data)
     }
 
@@ -318,11 +319,26 @@ impl Entry {
         Some((name, stored))
     }
 
+    /// What every index says about a favorite.
+    fn describe_in(&self, index: &glib::KeyFile, group: &str) {
+        index.set_string(group, "key", &self.key);
+        index.set_string(group, "mime", self.stored_mime());
+        index.set_int64(group, "stamp", self.stamp_ms);
+        if let Some(title) = &self.title {
+            index.set_string(group, "title", title);
+        }
+    }
+
+    /// Add this favorite to the index of a backup.
+    pub fn back_up_in(&self, index: &glib::KeyFile, group: &str) {
+        self.describe_in(index, group);
+        index.set_uint64(group, "size", self.size() as u64);
+    }
+
     /// Add this favorite to the index of its vault.
     pub(super) fn list_in(&self, index: &glib::KeyFile) {
         let Some(saved) = &self.saved else { return };
-        index.set_string(&saved.name, "key", &self.key);
-        index.set_string(&saved.name, "mime", self.stored_mime());
+        self.describe_in(index, &saved.name);
         if saved.packed {
             index.set_uint64(&saved.name, "size", self.size() as u64);
         }
@@ -333,10 +349,6 @@ impl Entry {
             if let Detail::LinesSize { lines, .. } = self.summary.detail {
                 index.set_uint64(&saved.name, "lines", lines as u64);
             }
-        }
-        index.set_int64(&saved.name, "stamp", self.stamp_ms);
-        if let Some(title) = &self.title {
-            index.set_string(&saved.name, "title", title);
         }
     }
 
@@ -452,6 +464,41 @@ fn build(mime: String, data: Vec<u8>, stamp_ms: i64, key: String) -> Option<Entr
         saved: None,
         search_text: OnceCell::new(),
     })
+}
+
+/// What `Entry::back_up_in` wrote to the index of a backup.
+pub struct Backup {
+    key: String,
+    mime: String,
+    stamp_ms: i64,
+    title: Option<String>,
+    pub size: usize,
+}
+
+impl Backup {
+    pub fn listed(index: &glib::KeyFile, group: &str) -> Option<Self> {
+        let text = |field: &str| index.string(group, field).ok().map(|s| s.to_string());
+        Some(Self {
+            key: text("key")?,
+            mime: text("mime")?,
+            stamp_ms: index.int64(group, "stamp").ok()?.max(0),
+            title: text("title").and_then(|title| clean_title(&title)),
+            size: index.uint64(group, "size").ok()?.try_into().ok()?,
+        })
+    }
+
+    pub fn fits(&self, data: &[u8]) -> bool {
+        data.len() == self.size && key_of(&self.mime, data) == self.key
+    }
+
+    /// The item, not starred yet, but with its name for `Store::restore`.
+    pub fn into_entry(self, data: Vec<u8>) -> Option<Entry> {
+        let entry = build(self.mime, data, self.stamp_ms, self.key)?;
+        Some(Entry {
+            title: self.title,
+            ..entry
+        })
+    }
 }
 
 /// Read what `Entry::list_in` wrote to an index, and the start of the file.

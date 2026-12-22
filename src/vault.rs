@@ -3,6 +3,7 @@
 //! A file is a header (magic, random nonce) and 64 KiB chunks sealed with
 //! XChaCha20-Poly1305 in the STREAM construction. The file name is
 //! authenticated too, so files cannot be swapped, reordered or truncated.
+//! Backups use the same chunks.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -98,7 +99,7 @@ impl fmt::Debug for Vault {
     }
 }
 
-fn invalid() -> io::Error {
+pub fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
 }
 
@@ -106,7 +107,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn random<const N: usize>() -> io::Result<[u8; N]> {
+pub fn random<const N: usize>() -> io::Result<[u8; N]> {
     let mut bytes = [0; N];
     // Requests of up to 256 bytes are never cut short.
     if rustix::rand::getrandom(&mut bytes, rustix::rand::GetRandomFlags::empty())? != N {
@@ -146,14 +147,138 @@ fn write_key_file(path: &Path, key: &[u8; KEY_BYTES]) -> io::Result<()> {
     Ok(())
 }
 
-/// Payload size of a sealed file of `len` bytes.
-fn payload_len(len: u64) -> Option<usize> {
+/// Payload size of a sealed file of `len` bytes, with its magic number.
+pub fn payload_len(len: u64) -> Option<usize> {
     let body = usize::try_from(len).ok()?.checked_sub(HEADER)?;
     let last = body % (CHUNK + TAG);
     if body == 0 || (last > 0 && last < TAG) {
         return None;
     }
     Some(body - body.div_ceil(CHUNK + TAG) * TAG)
+}
+
+/// Seals what is written to it, after a random nonce.
+pub struct Sealer<'a, W> {
+    out: W,
+    stream: EncryptorBE32<XChaCha20Poly1305>,
+    name: &'a str,
+    chunk: Vec<u8>,
+}
+
+impl<'a, W: Write> Sealer<'a, W> {
+    pub fn new(mut out: W, key: &[u8; KEY_BYTES], name: &'a str) -> io::Result<Self> {
+        let nonce: [u8; NONCE] = random()?;
+        out.write_all(&nonce)?;
+        Ok(Self {
+            out,
+            stream: EncryptorBE32::new(key.into(), &nonce.into()),
+            name,
+            chunk: Vec::with_capacity(CHUNK + TAG),
+        })
+    }
+
+    /// Without this the file counts as cut off.
+    pub fn finish(mut self) -> io::Result<()> {
+        self.stream
+            .encrypt_last_in_place(self.name.as_bytes(), &mut self.chunk)
+            .map_err(|_| invalid())?;
+        self.out.write_all(&self.chunk)
+    }
+}
+
+impl<W: Write> Write for Sealer<'_, W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        // A full chunk may be the last one, so it waits for more data.
+        if self.chunk.len() == CHUNK && !data.is_empty() {
+            self.stream
+                .encrypt_next_in_place(self.name.as_bytes(), &mut self.chunk)
+                .map_err(|_| invalid())?;
+            self.out.write_all(&self.chunk)?;
+            self.chunk.clear();
+        }
+        let taken = data.len().min(CHUNK - self.chunk.len());
+        self.chunk.extend_from_slice(&data[..taken]);
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+/// Reads what a `Sealer` wrote. Only authenticated bytes are returned.
+pub struct Opener<'a, R> {
+    input: R,
+    /// Gone after the last chunk.
+    stream: Option<DecryptorBE32<XChaCha20Poly1305>>,
+    name: &'a str,
+    /// Payload not read yet.
+    left: usize,
+    chunk: Vec<u8>,
+    /// Start of the unread part of `chunk`, for `Read`.
+    at: usize,
+}
+
+impl<'a, R: Read> Opener<'a, R> {
+    /// `size` is the length of the payload.
+    pub fn new(
+        mut input: R,
+        key: &[u8; KEY_BYTES],
+        name: &'a str,
+        size: usize,
+    ) -> io::Result<Self> {
+        let mut nonce = [0; NONCE];
+        input.read_exact(&mut nonce)?;
+        let nonce = StreamNonce::from(nonce);
+        Ok(Self {
+            input,
+            stream: Some(DecryptorBE32::new(key.into(), &nonce)),
+            name,
+            left: size,
+            chunk: Vec::with_capacity(size.min(CHUNK) + TAG),
+            at: 0,
+        })
+    }
+
+    pub fn next_chunk(&mut self) -> io::Result<Option<&[u8]>> {
+        let Some(mut stream) = self.stream.take() else {
+            return Ok(None);
+        };
+        self.at = 0;
+        self.chunk.resize(self.left.min(CHUNK) + TAG, 0);
+        // An error leaves no stream, and nothing to read in the chunk.
+        let sealed = self.input.read_exact(&mut self.chunk);
+        let name = self.name.as_bytes();
+        let opened = sealed.and_then(|()| {
+            if self.left <= CHUNK {
+                stream.decrypt_last_in_place(name, &mut self.chunk)
+            } else {
+                let opened = stream.decrypt_next_in_place(name, &mut self.chunk);
+                self.stream = Some(stream);
+                opened
+            }
+            .map_err(|_| invalid())
+        });
+        if let Err(e) = opened {
+            self.stream = None;
+            self.chunk.clear();
+            return Err(e);
+        }
+        self.left -= self.chunk.len();
+        Ok(Some(&self.chunk))
+    }
+}
+
+impl<R: Read> Read for Opener<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.at == self.chunk.len() && self.next_chunk()?.is_none() {
+            return Ok(0);
+        }
+        let taken = buf.len().min(self.chunk.len() - self.at);
+        buf[..taken].copy_from_slice(&self.chunk[self.at..][..taken]);
+        self.at += taken;
+        Ok(taken)
+    }
 }
 
 impl Vault {
@@ -177,29 +302,11 @@ impl Vault {
     }
 
     pub fn write(&self, name: &str, data: &[u8]) -> io::Result<()> {
-        let nonce: [u8; NONCE] = random()?;
         config::write_private_with(&self.dir.join(name), |file| {
             file.write_all(MAGIC)?;
-            file.write_all(&nonce)?;
-            let mut stream =
-                EncryptorBE32::<XChaCha20Poly1305>::new(&self.key.into(), &nonce.into());
-            let mut rest = data;
-            let mut chunk = Vec::with_capacity(data.len().min(CHUNK) + TAG);
-            while rest.len() > CHUNK {
-                chunk.clear();
-                chunk.extend_from_slice(&rest[..CHUNK]);
-                stream
-                    .encrypt_next_in_place(name.as_bytes(), &mut chunk)
-                    .map_err(|_| invalid())?;
-                file.write_all(&chunk)?;
-                rest = &rest[CHUNK..];
-            }
-            chunk.clear();
-            chunk.extend_from_slice(rest);
-            stream
-                .encrypt_last_in_place(name.as_bytes(), &mut chunk)
-                .map_err(|_| invalid())?;
-            file.write_all(&chunk)
+            let mut sealer = Sealer::new(file, &self.key, name)?;
+            sealer.write_all(data)?;
+            sealer.finish()
         })
     }
 
@@ -211,35 +318,20 @@ impl Vault {
         if size > MAX_ITEM {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
-        let mut header = [0; HEADER];
-        file.read_exact(&mut header)?;
-        let (magic, nonce) = header.split_at(MAGIC.len());
-        if magic != MAGIC {
+        let mut magic = [0; MAGIC.len()];
+        file.read_exact(&mut magic)?;
+        if &magic != MAGIC {
             return Err(invalid());
         }
-        let nonce = StreamNonce::try_from(nonce).map_err(|_| invalid())?;
-        let mut stream = DecryptorBE32::<XChaCha20Poly1305>::new(&self.key.into(), &nonce);
+        let mut opener = Opener::new(file, &self.key, name, size)?;
         let mut data = Vec::with_capacity(size.min(want.max(CHUNK)));
-        let mut chunk = Vec::with_capacity(size.min(CHUNK) + TAG);
-        loop {
-            let left = size - data.len();
-            chunk.resize(left.min(CHUNK) + TAG, 0);
-            file.read_exact(&mut chunk)?;
-            if left <= CHUNK {
-                stream
-                    .decrypt_last_in_place(name.as_bytes(), &mut chunk)
-                    .map_err(|_| invalid())?;
-                data.extend_from_slice(&chunk);
-                return Ok((data, size));
-            }
-            stream
-                .decrypt_next_in_place(name.as_bytes(), &mut chunk)
-                .map_err(|_| invalid())?;
-            data.extend_from_slice(&chunk);
+        while let Some(chunk) = opener.next_chunk()? {
+            data.extend_from_slice(chunk);
             if data.len() >= want {
-                return Ok((data, size));
+                break;
             }
         }
+        Ok((data, size))
     }
 
     pub fn read(&self, name: &str) -> io::Result<Vec<u8>> {

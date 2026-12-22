@@ -13,7 +13,7 @@ use memchr::memmem::Finder;
 
 use crate::i18n::Lang;
 use crate::vault::{self, Keeper, Vault};
-pub use entry::{Content, Entry, Source, join, make_entry, make_rich_entry};
+pub use entry::{Backup, Content, Entry, Source, join, make_entry, make_rich_entry};
 use entry::{Saved, clean_title, fold, read_favorite};
 
 const MAX_TOTAL: usize = 512 * 1024 * 1024;
@@ -491,12 +491,17 @@ impl Store {
         }
     }
 
-    /// Add a captured item; a repeat only refreshes the stamp.
-    pub fn ingest(&mut self, entry: Entry) {
-        if let Some(i) = self.deleted.iter().position(|e| e.key == entry.key) {
+    /// The same content comes back another way: give up on undoing its deletion.
+    fn replace_deleted(&mut self, key: &str) {
+        if let Some(i) = self.deleted.iter().position(|e| e.key == key) {
             let deleted = self.deleted.remove(i);
             self.remove_saved(deleted);
         }
+    }
+
+    /// Add a captured item; a repeat only refreshes the stamp.
+    pub fn ingest(&mut self, entry: Entry) {
+        self.replace_deleted(&entry.key);
         if let Some(i) = self.position(&entry.key) {
             self.restamp(i, entry.stamp_ms);
         } else {
@@ -590,6 +595,37 @@ impl Store {
             Vec::new(),
         );
         Ok(())
+    }
+
+    pub fn favorites(&self) -> Vec<Entry> {
+        let starred = self.entries.iter().filter(|e| e.pinned);
+        starred.map(|e| (**e).clone()).collect()
+    }
+
+    /// Star an item of a backup. Returns false for a present favorite, which only
+    /// takes over a missing name.
+    pub fn restore(&mut self, mut entry: Entry) -> io::Result<bool> {
+        let key = entry.key.clone();
+        let title = entry.title.take().unwrap_or_default();
+        let known = self.get(&key).cloned();
+        if let Some(favorite) = known.as_ref().filter(|e| e.pinned) {
+            if favorite.title.is_none() {
+                self.set_title(&key, &title);
+            }
+            return Ok(false);
+        }
+        if known.is_none() {
+            self.replace_deleted(&key);
+            self.insert_sorted(Rc::new(entry));
+        }
+        if let Err(e) = self.pin(&key) {
+            if known.is_none() {
+                self.entries.retain(|e| e.key != key);
+            }
+            return Err(e);
+        }
+        self.set_title(&key, &title);
+        Ok(true)
     }
 
     /// Queue the removal of a favorite's file, once it is no longer listed.
