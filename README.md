@@ -95,7 +95,7 @@ If you use the AppImage, replace `yadigar` in these commands with the full path 
 
 | Action | Shortcut |
 | --- | --- |
-| Search history | Start typing |
+| Search history | Start typing, words in any order |
 | Switch categories | **Tab** |
 | Select an item | **Arrow keys** |
 | Preview an item | **Space** with an empty search |

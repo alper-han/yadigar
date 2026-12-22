@@ -556,20 +556,18 @@ impl Store {
         self.entries.len() != before
     }
 
-    /// Visit matches once, counting all tabs without materializing five lists.
+    /// Visit items that contain every word of `query`, counting all tabs at once.
     pub fn sections(
         &self,
         query: &str,
         lang: Lang,
         mut visit: impl FnMut(usize, &Rc<Entry>),
     ) -> [usize; 5] {
-        let query = fold(query.trim());
-        let finder = (!query.is_empty()).then(|| Finder::new(&query));
+        let query = fold(query);
+        let words: Vec<_> = query.split_whitespace().map(Finder::new).collect();
         let mut counts = [0; 5];
         for e in &self.entries {
-            if let Some(query) = &finder
-                && !e.matches(query, lang)
-            {
+            if !words.is_empty() && !e.matches(&words, lang) {
                 continue;
             }
             let tab = e.summary.kind.tab();
@@ -929,7 +927,7 @@ mod tests {
         assert!(item.over_budget(&mut 1));
         Rc::make_mut(&mut item).keep_on_disk();
         assert!(item.in_memory().is_none());
-        assert!(item.matches(&Finder::new("ö"), Lang::Tr));
+        assert!(item.matches(&[Finder::new("ö")], Lang::Tr));
         assert_eq!(item.content().unwrap().data.as_ref(), original.as_bytes());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -983,7 +981,7 @@ mod tests {
             let saved = store.get(&key).unwrap();
             assert_eq!(saved.summary, summary);
             assert!(saved.in_memory().is_none());
-            assert!(saved.matches(&Finder::new("aranan"), Lang::Tr));
+            assert!(saved.matches(&[Finder::new("aranan")], Lang::Tr));
             let content = saved.content().unwrap();
             assert_eq!(content.formatted().as_ref(), html);
             let path = file_of(&store, &key);
@@ -1039,8 +1037,8 @@ mod tests {
         let content = entry.content().unwrap();
         assert_eq!(content.data.as_ref(), message.as_bytes());
         assert_eq!(content.formatted().as_ref(), html);
-        assert!(entry.matches(&Finder::new("kota"), Lang::Tr));
-        assert!(!entry.matches(&Finder::new("different"), Lang::En));
+        assert!(entry.matches(&[Finder::new("kota")], Lang::Tr));
+        assert!(!entry.matches(&[Finder::new("different")], Lang::En));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1078,6 +1076,28 @@ mod tests {
             assert_eq!(matches, [0, 4]);
         }
         assert_eq!(store.sections("yok", Lang::Tr, |_, _| {}), [0; 5]);
+        fs::remove_dir_all(store.dir).unwrap();
+    }
+
+    #[test]
+    fn search_finds_words_in_any_order() {
+        let mut store = open(&config::temp_dir(), false);
+        store.ingest(text("Fatura: mart 2026, ödendi", 1));
+        store.ingest(text("https://example.org/invoice", 2));
+        for (query, texts, links) in [
+            ("mart fatura", 1, 0),
+            ("  2026   ÖDENDİ ", 1, 0),
+            ("fatura nisan", 0, 0),
+            ("fatura: mart", 1, 0),
+            ("invoice example", 0, 1),
+            ("   ", 1, 1),
+        ] {
+            let counts = store.sections(query, Lang::Tr, |_, _| {});
+            assert_eq!(counts, [texts, 0, links, 0, 0], "{query:?}");
+        }
+        // One word may come from the text, another from the line below it.
+        store.ingest(text("bir\niki\nüç", 3));
+        assert_eq!(store.sections("satır iki", Lang::Tr, |_, _| {})[0], 1);
         fs::remove_dir_all(store.dir).unwrap();
     }
 

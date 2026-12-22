@@ -318,7 +318,8 @@ impl Entry {
             .is_some_and(|saved| saved.vault.pending(&saved.name))
     }
 
-    pub(super) fn matches(&self, query: &Finder<'_>, lang: Lang) -> bool {
+    /// Whether every word occurs in the text or in the details shown below it.
+    pub(super) fn matches(&self, words: &[Finder<'_>], lang: Lang) -> bool {
         let text = self.search_text.get_or_init(|| {
             let mut text = fold(&self.summary.label);
             // Bound search work independently of the payload size. Never scan
@@ -339,16 +340,15 @@ impl Entry {
             }
             text
         });
-        if query.find(text.as_bytes()).is_some() {
-            return true;
-        }
-        let detail = without_isolates(self.summary.detail.render(lang));
-        let detail = if query.needle().contains(&b' ') {
-            format!("{} {detail}", self.summary.label)
-        } else {
-            detail
-        };
-        query.find(fold(&detail).as_bytes()).is_some()
+        let mut detail = None;
+        words.iter().all(|word| {
+            word.find(text.as_bytes()).is_some() || {
+                let detail = detail.get_or_insert_with(|| {
+                    fold(&without_isolates(self.summary.detail.render(lang)))
+                });
+                word.find(detail.as_bytes()).is_some()
+            }
+        })
     }
 }
 
@@ -562,7 +562,7 @@ pub(super) mod tests {
         let html = b"<p>first</p><p>second</p>";
         let entry = make_rich_entry(PLAIN_UTF8, vec![], html.to_vec(), 1).unwrap();
         assert_eq!(entry.summary.label, "first");
-        assert!(entry.matches(&Finder::new("second"), Lang::En));
+        assert!(entry.matches(&[Finder::new("second")], Lang::En));
         let plain = b"  https://example.org/ \n";
         let entry = make_rich_entry(PLAIN_UTF8, plain.to_vec(), vec![1; MAX_ITEM], 1).unwrap();
         assert_eq!(entry.summary.kind, Kind::Url);
