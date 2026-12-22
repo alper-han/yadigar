@@ -2,7 +2,7 @@
 
 A clipboard manager for Wayland and X11, built with Rust and GTK 4. Search your history, preview an item, and copy it again. **By default, only starred items survive a restart.**
 
-<p align="center"><img src="docs/preview.gif" alt="Yadigar tour: browse images, turn a link into a QR code, preview files, star a note, search text and pause recording" width="800"></p>
+<p align="center"><img src="docs/preview.webp" alt="Yadigar tour: preview images and files, search, copy several items together, copy a link without tracking, undo a deletion, name a favorite and pause recording" width="800"></p>
 
 - Search across text, images, links, files and favorites.
 - Copy plain text by default, or choose **Copy formatted** to keep HTML when available.

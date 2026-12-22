@@ -26,7 +26,7 @@ esac
 if [[ $format == source ]]; then
   mkdir "$tmp/$name"
   {
-    printf '%s\0' Cargo.toml Cargo.lock build.rs LICENSE-MIT LICENSE-APACHE NOTICE README.md docs/preview.gif yadigar.pub
+    printf '%s\0' Cargo.toml Cargo.lock build.rs LICENSE-MIT LICENSE-APACHE NOTICE README.md docs/preview.webp yadigar.pub
     find src data scripts packaging tests -type f ! -path '*/.*' \( -name '*.rs' -o -name '*.sh' -o -name '*.py' -o -name '*.css' -o -name '*.xml' -o -name '*.svg' -o -name '*.desktop' -o -name '*.service' -o -name '*.spec' -o -name '*.in' -o -name AppRun -o -name inputs.lock -o -name targets.json \) -print0
   } | xargs -0 cp --parents -t "$tmp/$name"
   tar -C "$tmp" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" --mode='u+rwX,go+rX,go-w' -cf - "$name" | gzip -n >"$out/$file"
