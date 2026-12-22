@@ -36,8 +36,9 @@ sample() {
 }
 
 # Use the same inputs each round: sample at the same point after every clear.
+# Random text does not compress, so that every item counts in full.
 cd "$HOME"
-head -c 33554432 /dev/zero | tr '\0' x >large
+head -c 25165824 /dev/urandom | base64 -w0 >large
 ffmpeg -loglevel error -f lavfi -i testsrc2=size=960x540:rate=5 -frames:v 40 frame-%02d.png
 start_daemon YADIGAR_BACKEND="$backend"
 status_is 'empty session' "capture=$capture shell=$shell private=off retention=0 texts=0 images=0 links=0 files=0 favorites=0"
@@ -55,14 +56,14 @@ yd clear
 warm=0
 late=0
 for ((round=1; round<=rounds; round++)); do
-  for ((i=1; i<=4; i++)); do
-    printf '%d' "$i" | dd of=large conv=notrunc status=none
+  for ((i=1; i<=16; i++)); do
+    printf '%02d' "$i" | dd of=large conv=notrunc status=none
     offer large
     status_is "32 MiB item $i" "texts=$i"
   done
   sample full
   offer link.txt
-  status_is 'byte cap evicts oldest' 'texts=3 images=0 links=1'
+  status_is 'byte cap evicts oldest' 'texts=15 images=0 links=1'
   yd clear
   # During a burst the transfer gate may skip offers. Check saturation, not
   # one-to-one delivery, then verify that the next distinct kind displaces one.

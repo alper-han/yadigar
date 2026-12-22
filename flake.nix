@@ -54,8 +54,7 @@
             $out/share/icons/hicolor/scalable/apps/io.github.alper_han.yadigar.svg
           install -Dm644 data/yadigar.service $out/lib/systemd/user/yadigar.service
           substituteInPlace $out/lib/systemd/user/yadigar.service --subst-var out
-          install -Dm644 data/icons/NOTICE -t $out/share/doc/yadigar
-          install -Dm644 LICENSE-MIT LICENSE-APACHE -t $out/share/doc/yadigar
+          install -Dm644 LICENSE-MIT LICENSE-APACHE NOTICE -t $out/share/doc/yadigar
         '';
         meta = {
           inherit (manifest) description;

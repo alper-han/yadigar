@@ -29,5 +29,5 @@ EOF
 } | install -Dm755 /dev/stdin "$root/bin/yadigar"
 install -Dm644 "data/$id.desktop" -t "$root/share/applications"
 install -Dm644 "data/$id.svg" -t "$root/share/icons/hicolor/scalable/apps"
-install -Dm644 LICENSE-MIT LICENSE-APACHE data/icons/NOTICE -t "$root/share/doc/yadigar"
+install -Dm644 LICENSE-MIT LICENSE-APACHE NOTICE -t "$root/share/doc/yadigar"
 sed "s|@out@|$3|g" data/yadigar.service | install -Dm644 /dev/stdin "$root/lib/systemd/user/yadigar.service"

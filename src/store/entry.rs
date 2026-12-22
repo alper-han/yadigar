@@ -1,7 +1,7 @@
-//! One clipboard item: its content, in memory or on disk, and its summary.
+//! One clipboard item: its content, compressed or on disk, and its summary.
 
 use std::cell::OnceCell;
-use std::io;
+use std::io::{self, Read};
 use std::sync::Arc;
 
 use gtk::glib;
@@ -14,6 +14,13 @@ use crate::normalize::{MAX_ITEM, PLAIN_UTF8, normalize};
 use crate::vault::{Keeper, Vault, hex};
 
 const SEARCH_BYTES: usize = 4096;
+/// Below this size, compression saves less than its search sample costs.
+pub(super) const PACK_BYTES: usize = 16 * 1024;
+/// The fastest regular level. Higher ones hardly shrink clipboard items further.
+const PACK_LEVEL: i32 = 1;
+/// Enough of a compressed file to restore its first `DESCRIBE_BYTES`: zstd
+/// works in blocks of up to 128 KiB, and never makes one noticeably larger.
+const PACKED_HEAD: usize = DESCRIBE_BYTES + 2 * 128 * 1024;
 // A single atomic favorite: normalized UTF-8 (never contains NUL), NUL, raw HTML.
 const RICH: &str = "application/x-yadigar-text-html";
 
@@ -35,17 +42,68 @@ pub struct Entry {
 pub(super) struct Saved {
     pub vault: Arc<Vault>,
     pub name: String,
+    /// Compressed before encryption.
+    packed: bool,
 }
 
 #[derive(Clone, Debug)]
 pub enum Source {
     Memory(Content),
-    /// Only on disk. A worker reads it.
+    /// Compressed, or only on disk. A worker turns it into content.
     Deferred {
         size: usize,
         plain_len: Option<usize>,
         sample: glib::Bytes,
+        packed: Option<glib::Bytes>,
     },
+}
+
+/// Compress an item when that clearly saves memory; safe off the main thread.
+fn pack(mime: &str, content: Content) -> Source {
+    let stored = content.stored();
+    let size = stored.len();
+    // PNG, JPEG, WebP and GIF are compressed already.
+    let dense = mime.starts_with("image/")
+        && !["image/bmp", "image/tiff"]
+            .iter()
+            .any(|raw| mime.eq_ignore_ascii_case(raw));
+    if size < PACK_BYTES || dense {
+        return Source::Memory(content);
+    }
+    let Ok(packed) = zstd::bulk::compress(stored, PACK_LEVEL) else {
+        return Source::Memory(content);
+    };
+    let sample = search_sample(mime, &content.data);
+    if packed.len() + sample.len() > size / 4 * 3 {
+        return Source::Memory(content);
+    }
+    Source::Deferred {
+        size,
+        plain_len: content.rich.as_ref().map(|_| content.data.len()),
+        sample,
+        packed: Some(glib::Bytes::from_owned(packed.into_boxed_slice())),
+    }
+}
+
+fn unpack(packed: &[u8], size: usize) -> io::Result<Vec<u8>> {
+    if size > MAX_ITEM {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    let data = zstd::bulk::decompress(packed, size)?;
+    if data.len() != size {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(data)
+}
+
+/// The first `DESCRIBE_BYTES` of an item, from the start of its compressed form.
+fn unpack_head(packed: &[u8]) -> io::Result<Vec<u8>> {
+    let mut head = Vec::new();
+    zstd::stream::read::Decoder::with_buffer(packed)?
+        .take(DESCRIBE_BYTES as u64)
+        .read_to_end(&mut head)
+        .map_err(|_| io::ErrorKind::InvalidData)?;
+    Ok(head)
 }
 
 /// Only complete, validated bytes can reach an action or a decoder.
@@ -107,18 +165,18 @@ impl Entry {
         }
     }
 
-    /// The complete item without disk I/O.
+    /// The complete item without disk I/O, compressed or not.
     pub fn in_memory(&self) -> Option<Source> {
         match &self.source {
-            Source::Memory(_) => Some(self.source.clone()),
-            Source::Deferred { .. } => None,
+            Source::Deferred { packed: None, .. } => None,
+            source => Some(source.clone()),
         }
     }
 
     /// A favorite read back from disk to stay in memory. Runs on a worker,
     /// like `content`.
     pub fn reload(&self) -> io::Result<Source> {
-        Ok(Source::Memory(self.content()?))
+        Ok(pack(&self.mime, self.content()?))
     }
 
     pub fn size(&self) -> usize {
@@ -132,7 +190,9 @@ impl Entry {
     pub(super) fn footprint(&self) -> usize {
         match &self.source {
             Source::Memory(content) => content.stored().len(),
-            Source::Deferred { sample, .. } => sample.len(),
+            Source::Deferred { sample, packed, .. } => {
+                sample.len() + packed.as_ref().map_or(0, |packed| packed.len())
+            }
         }
     }
 
@@ -151,20 +211,31 @@ impl Entry {
         }
     }
 
-    /// Disk I/O, decryption and verification run on a worker,
+    /// Decompression, disk I/O, decryption and verification run on a worker,
     /// not the GTK thread.
     pub fn content(&self) -> io::Result<Content> {
-        let (size, rich) = match &self.source {
+        let (size, rich, packed) = match &self.source {
             Source::Memory(content) => return Ok(content.clone()),
             Source::Deferred {
-                size, plain_len, ..
-            } => (*size, plain_len.is_some()),
+                size,
+                plain_len,
+                packed,
+                ..
+            } => (*size, plain_len.is_some(), packed),
         };
-        let saved = self.saved.as_ref().ok_or(io::ErrorKind::InvalidData)?;
-        let raw = saved.vault.read(&saved.name)?;
-        if raw.len() != size || key_of(self.stored_mime(), &raw) != self.key {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
+        let raw = if let Some(packed) = packed {
+            unpack(packed, size)?
+        } else {
+            let saved = self.saved.as_ref().ok_or(io::ErrorKind::InvalidData)?;
+            let mut raw = saved.vault.read(&saved.name)?;
+            if saved.packed {
+                raw = unpack(&raw, size)?;
+            }
+            if raw.len() != size || key_of(self.stored_mime(), &raw) != self.key {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            raw
+        };
         Content::parse(raw, rich).ok_or(io::ErrorKind::InvalidData.into())
     }
 
@@ -182,11 +253,15 @@ impl Entry {
     /// Give a star its file in `vault`. Returns the bytes to write, or `None`
     /// when they are not in memory.
     pub(super) fn save_in(&mut self, vault: Arc<Vault>) -> Option<(String, glib::Bytes)> {
-        let stored = self.resident()?.stored().clone();
+        let (stored, packed) = match &self.source {
+            Source::Memory(content) => (content.stored().clone(), false),
+            Source::Deferred { packed, .. } => (packed.clone()?, true),
+        };
         let name = glib::uuid_string_random().to_string();
         self.saved = Some(Saved {
             vault,
             name: name.clone(),
+            packed,
         });
         Some((name, stored))
     }
@@ -196,6 +271,9 @@ impl Entry {
         let Some(saved) = &self.saved else { return };
         index.set_string(&saved.name, "key", &self.key);
         index.set_string(&saved.name, "mime", self.stored_mime());
+        if saved.packed {
+            index.set_uint64(&saved.name, "size", self.size() as u64);
+        }
         if self.size() > DESCRIBE_BYTES {
             if let Some(n) = self.plain_len() {
                 index.set_uint64(&saved.name, "plain_bytes", n as u64);
@@ -209,7 +287,7 @@ impl Entry {
 
     /// Whether a saved favorite is too large to stay in memory too.
     pub(super) fn over_budget(&self, remaining: &mut usize) -> bool {
-        if self.resident().is_none() {
+        if matches!(self.source, Source::Deferred { packed: None, .. }) {
             return false;
         }
         let footprint = self.footprint();
@@ -225,6 +303,7 @@ impl Entry {
             size: self.size(),
             plain_len: self.plain_len(),
             sample: search_sample(&self.mime, self.sample()),
+            packed: None,
         };
     }
 
@@ -296,11 +375,12 @@ fn build(mime: String, data: Vec<u8>, stamp_ms: i64, key: String) -> Option<Entr
     let mime = if rich { PLAIN_UTF8.to_owned() } else { mime };
     let mut summary = describe(&mime, &content.data);
     summary.html |= rich;
+    let source = pack(&mime, content);
     Some(Entry {
         key,
         stamp_ms,
         mime,
-        source: Source::Memory(content),
+        source,
         summary,
         pinned: false,
         saved: None,
@@ -326,7 +406,15 @@ pub(super) fn read_favorite(
             .ok()
             .and_then(|n| usize::try_from(n).ok())
     };
-    let (head, size) = match vault.read_head(name, 0) {
+    // Only compressed files have their real size in the index.
+    let unpacked = number("size");
+    let head = match unpacked {
+        None => vault.read_head(name, 0),
+        Some(size) => vault
+            .read_head(name, PACKED_HEAD)
+            .and_then(|(packed, _)| Ok((unpack_head(&packed)?, size))),
+    };
+    let (head, size) = match head {
         Ok(head) => head,
         Err(e)
             if matches!(
@@ -341,6 +429,7 @@ pub(super) fn read_favorite(
     let saved = Some(Saved {
         vault: vault.clone(),
         name: name.to_owned(),
+        packed: unpacked.is_some(),
     });
     if size == head.len() {
         if key_of(&mime, &head) != key {
@@ -377,6 +466,7 @@ pub(super) fn read_favorite(
         size,
         plain_len,
         sample: search_sample(&mime, head),
+        packed: None,
     };
     Ok(Some(Entry {
         key,
@@ -443,6 +533,28 @@ pub(super) mod tests {
             (state >> 32) as u8
         };
         std::iter::repeat_with(next).take(len).collect()
+    }
+
+    #[test]
+    fn only_items_that_shrink_are_compressed() {
+        let words = "Merhaba dünya, bugün hava güzel.\n".repeat(4096);
+        let source = |mime: &str, data: &[u8]| {
+            let entry = make_entry(mime, data.to_vec(), 1).unwrap();
+            assert_eq!(entry.content().unwrap().data.as_ref(), data);
+            assert_eq!(entry.size(), data.len());
+            assert_eq!(entry.resident().is_none(), entry.footprint() < entry.size());
+            entry.resident().is_none()
+        };
+        let end = words.floor_char_boundary(PACK_BYTES - 1);
+        assert!(!source(PLAIN_UTF8, &words.as_bytes()[..end]));
+        assert!(source(PLAIN_UTF8, words.as_bytes()));
+        assert!(source("text/html", words.as_bytes()));
+        assert!(source("image/bmp", &vec![7; PACK_BYTES]));
+        assert!(source("Image/TIFF", &vec![7; PACK_BYTES]));
+        assert!(!source("image/bmp", &noise(PACK_BYTES)));
+        for mime in ["image/png", "image/jpeg", "image/webp", "image/gif"] {
+            assert!(!source(mime, &vec![7; PACK_BYTES]));
+        }
     }
 
     #[test]

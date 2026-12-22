@@ -16,7 +16,7 @@ use crate::vault::{self, Keeper, Vault};
 pub use entry::{Content, Entry, Source, make_entry, make_rich_entry};
 use entry::{fold, read_favorite};
 
-const MAX_TOTAL: usize = 128 * 1024 * 1024;
+const MAX_TOTAL: usize = 512 * 1024 * 1024;
 const MAX_COUNT: usize = 750;
 const FAVORITE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -460,7 +460,7 @@ impl Store {
         }
     }
 
-    /// Oldest unpinned items go first past 750 items or 128 MiB.
+    /// Oldest unpinned items go first past 750 items or 512 MiB of memory.
     fn trim(&mut self) {
         let mut count = 0;
         let mut total = 0;
@@ -590,7 +590,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::entry::{key_of, tests::noise};
+    use super::entry::{PACK_BYTES, key_of, tests::noise};
     use super::*;
     use crate::classify::{DESCRIBE_BYTES, Kind};
     use crate::config;
@@ -791,6 +791,41 @@ mod tests {
         store.flush();
         assert!(basic.exists());
         assert_eq!(store.counts()[4], 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn compressed_favorites_survive_a_restart() {
+        let dir = config::temp_dir();
+        let words = "Merhaba dünya, bugün hava güzel.\n".repeat(8192);
+        // The start does not compress, so its first block is as large as they get.
+        let mut mixed = noise(3 * DESCRIBE_BYTES);
+        mixed.resize(20 * DESCRIBE_BYTES, 0);
+        let html = words.as_bytes().to_vec();
+        for entry in [
+            text(&words[..words.floor_char_boundary(PACK_BYTES + 9)], 1),
+            text(&words, 2),
+            make_entry("image/bmp", mixed, 3).unwrap(),
+            make_rich_entry(PLAIN_UTF8, b"plain".to_vec(), html, 4).unwrap(),
+        ] {
+            assert!(entry.resident().is_none());
+            let (summary, size) = (entry.summary.clone(), entry.size());
+            let expected = entry.content().unwrap();
+            let mut store = open(&dir, false);
+            let key = star(&mut store, entry);
+            let path = file_of(&store, &key);
+            assert!((path.metadata().unwrap().len() as usize) < size / 4);
+            let mut store = open(&dir, false);
+            let saved = store.get(&key).unwrap();
+            assert_eq!((&saved.summary, saved.size()), (&summary, size));
+            assert_eq!(saved.in_memory().is_some(), size <= DESCRIBE_BYTES);
+            assert_eq!(saved.content().unwrap().stored(), expected.stored());
+            store.unpin(&key, saved.reload().unwrap());
+            store.flush();
+            let entry = store.get(&key).unwrap();
+            assert!(entry.footprint() < size / 2 && !path.exists());
+            assert_eq!(entry.content().unwrap().stored(), expected.stored());
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 
