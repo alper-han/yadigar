@@ -9,8 +9,9 @@ use gtk::{gdk, gio, glib};
 use super::{icon, menus, name_button, tile};
 use crate::actions::CopyMode;
 use crate::app;
+use crate::classify::Kind;
 use crate::config::{self, Pause};
-use crate::i18n::{Lang, Msg, RETENTION, TABS, tr};
+use crate::i18n::{Lang, Msg, RETENTION, TABS, tr, trn};
 use crate::preview::{self, Body};
 use crate::store::Entry;
 
@@ -237,6 +238,16 @@ pub struct Panel {
     hints: gtk::Box,
     hint_labels: Vec<gtk::Label>,
     error: gtk::Label,
+    error_msg: Cell<Msg>,
+    marks: gtk::Box,
+    marked_label: gtk::Label,
+    together: gtk::Button,
+    together_label: gtk::Label,
+    unmark: gtk::Button,
+    unmark_label: gtk::Label,
+    /// Keys of the items to copy together, in that order.
+    marked: RefCell<Vec<String>>,
+    rows: RefCell<Vec<Weak<tile::RowWidgets>>>,
     undo: gtk::Box,
     undo_button: gtk::Button,
     undo_label: gtk::Label,
@@ -421,8 +432,22 @@ impl Panel {
         let undo_button = plain_button(&undo_hint, "yd-action");
         undo.append(&deleted_label);
         undo.append(&undo_button);
+        let marks = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let marked_label = gtk::Label::new(None);
+        marked_label.add_css_class("yd-hint");
+        marked_label.set_hexpand(true);
+        marked_label.set_xalign(0.0);
+        marked_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let (together_hint, together_label) = key_hint("Enter");
+        let together = plain_button(&together_hint, "yd-action");
+        let (unmark_hint, unmark_label) = key_hint("Esc");
+        let unmark = plain_button(&unmark_hint, "yd-action");
+        marks.append(&marked_label);
+        marks.append(&together);
+        marks.append(&unmark);
         footer.append(&hints);
         footer.append(&error);
+        footer.append(&marks);
         footer.append(&undo);
         content.append(&footer);
 
@@ -504,6 +529,15 @@ impl Panel {
             hints,
             hint_labels,
             error,
+            error_msg: Cell::new(Msg::ActionFailed),
+            marks,
+            marked_label,
+            together,
+            together_label,
+            unmark,
+            unmark_label,
+            marked: RefCell::default(),
+            rows: RefCell::default(),
             undo,
             undo_button,
             undo_label,
@@ -604,7 +638,9 @@ impl Panel {
         let naming = &self.naming;
         close_outside(&naming.layer, &naming.frame, weak(), Self::close_naming);
         for (button, action) in [
-            (&naming.save, Self::save_title as fn(&Self)),
+            (&self.together, Self::copy_marked as fn(&Self)),
+            (&self.unmark, Self::clear_marks),
+            (&naming.save, Self::save_title),
             (&naming.cancel, Self::close_naming),
         ] {
             let weak = weak();
@@ -646,18 +682,83 @@ impl Panel {
         app::get().lang()
     }
 
-    /// Show an error in place of the shortcut hints until the next opening.
     pub fn fail(&self) {
-        self.error.set_text(tr(self.lang(), Msg::ActionFailed));
+        self.tell(Msg::ActionFailed);
+    }
+
+    /// Show an error in place of the shortcut hints until the next opening.
+    fn tell(&self, msg: Msg) {
+        self.error_msg.set(msg);
+        self.error.set_text(tr(self.lang(), msg));
         self.show_footer(true);
     }
 
-    /// Priority: error, undo, shortcuts.
+    /// Priority: error, marked items, undo, shortcuts.
     fn show_footer(&self, failed: bool) {
-        let undo = !failed && app::get().store.borrow().can_undo();
+        let app = app::get();
+        let count = self.marked.borrow().len();
+        let marks = !failed && count > 0;
+        let undo = !failed && !marks && app.store.borrow().can_undo();
+        if marks {
+            let text = trn(app.lang(), Msg::Marked, count as u64);
+            self.marked_label.set_text(&text);
+        }
         self.error.set_visible(failed);
+        self.marks.set_visible(marks);
         self.undo.set_visible(undo);
-        self.hints.set_visible(!failed && !undo);
+        self.hints.set_visible(!failed && !marks && !undo);
+    }
+
+    // -------------------------------------------------------- marks
+
+    pub(super) fn add_row(&self, row: &Rc<tile::RowWidgets>) {
+        let mut rows = self.rows.borrow_mut();
+        rows.retain(|row| row.strong_count() > 0);
+        rows.push(Rc::downgrade(row));
+    }
+
+    /// Place of an item among the marked ones, from 1.
+    pub(super) fn mark_of(&self, key: &str) -> Option<usize> {
+        let marked = self.marked.borrow();
+        marked.iter().position(|k| k == key).map(|i| i + 1)
+    }
+
+    fn marks_changed(&self) {
+        for row in self.rows.borrow().iter().filter_map(Weak::upgrade) {
+            row.update_mark();
+        }
+        self.show_footer(false);
+    }
+
+    /// Mark an item to copy it together with others. Returns whether it can be.
+    pub fn toggle_mark(&self, entry: &Entry) -> bool {
+        if entry.summary.kind == Kind::Image {
+            self.tell(Msg::ImagesApart);
+            return false;
+        }
+        let place = self.mark_of(&entry.key);
+        let mut marked = self.marked.borrow_mut();
+        match place {
+            Some(place) => drop(marked.remove(place - 1)),
+            None => marked.push(entry.key.clone()),
+        }
+        drop(marked);
+        self.marks_changed();
+        true
+    }
+
+    fn clear_marks(&self) {
+        self.marked.take();
+        self.marks_changed();
+    }
+
+    fn copy_marked(&self) {
+        let marked = self.marked.borrow().clone();
+        if let [key] = &marked[..] {
+            self.copy(key, CopyMode::Default);
+        } else if !app::get().copy_together(&marked) {
+            self.fail();
+        }
     }
 
     pub(super) fn fit(&self, width: i32, height: i32) {
@@ -676,6 +777,7 @@ impl Panel {
             tab.name.set_visible(!icons_only);
             tab.count.set_visible(!compact);
         }
+        self.unmark.set_visible(!icons_only);
         let visible = if width < 350 {
             2
         } else if width < 580 {
@@ -694,7 +796,7 @@ impl Panel {
     pub fn on_show(self: &Rc<Self>) {
         self.close_popovers();
         self.close_preview();
-        self.show_footer(false);
+        self.clear_marks();
         let tab = app::get().settings().tab as usize;
         self.tab.set(tab.min(TABS.len() - 1));
         self.apply_tab_layout();
@@ -712,6 +814,7 @@ impl Panel {
         self.close_preview();
         self.root.remove_css_class("yd-appear");
         self.search.set_text("");
+        self.marked.take();
         self.model.remove_all();
         preview::clear_thumbnails();
     }
@@ -737,9 +840,15 @@ impl Panel {
             if !named.is_some_and(|entry| entry.pinned) {
                 self.close_naming();
             }
+            let marked = self.marked.borrow().len();
+            self.marked.borrow_mut().retain(|k| store.get(k).is_some());
             drop(store);
             self.relabel_static();
-            self.show_footer(self.error.get_visible());
+            let failed = self.error.get_visible();
+            if self.marked.borrow().len() != marked {
+                self.marks_changed();
+            }
+            self.show_footer(failed);
             self.populate(true);
             let store = app.store.borrow();
             preview::retain_thumbnails(|key| store.get(key).is_some());
@@ -751,6 +860,7 @@ impl Panel {
         self.grid.set_factory(None::<&gtk::ListItemFactory>);
         self.apply_tab_layout();
         self.populate(true);
+        self.show_footer(self.error.get_visible());
         if self.preview.key.borrow().is_some() {
             let msg = if self.preview.qr.get() {
                 Msg::QrCode
@@ -769,7 +879,7 @@ impl Panel {
                 .store
                 .borrow()
                 .get(&key)
-                .is_some_and(|e| e.summary.kind == crate::classify::Kind::Code)
+                .is_some_and(|e| e.summary.kind == Kind::Code)
         {
             self.open_preview(&key, false);
         }
@@ -828,7 +938,9 @@ impl Panel {
         self.preview.copy_label.set_text(tr(lang, Msg::Copy));
         self.undo_label.set_text(tr(lang, Msg::Undo));
         self.deleted_label.set_text(tr(lang, Msg::Deleted));
-        self.error.set_text(tr(lang, Msg::ActionFailed));
+        self.together_label.set_text(tr(lang, Msg::CopyTogether));
+        self.unmark_label.set_text(tr(lang, Msg::Cancel));
+        self.error.set_text(tr(lang, self.error_msg.get()));
     }
 
     fn set_columns(&self) {
@@ -1405,6 +1517,7 @@ impl Panel {
         let step = i64::from(self.grid.max_columns());
         let forward = if self.lang().rtl() { -1 } else { 1 };
         match key {
+            Key::Escape if !self.marked.borrow().is_empty() => self.clear_marks(),
             Key::Escape => app::get().hide(),
             Key::Menu => self.show_menu_for_selected(),
             Key::F10 if shift => self.show_menu_for_selected(),
@@ -1420,6 +1533,14 @@ impl Panel {
             Key::Right | Key::KP_Right if images && self.search.text().is_empty() => {
                 self.move_by(forward)
             }
+            _ if enter && shift => {
+                if let Some(entry) = self.selected()
+                    && self.toggle_mark(&entry)
+                {
+                    self.move_by(step);
+                }
+            }
+            _ if enter && !self.marked.borrow().is_empty() => self.copy_marked(),
             _ if enter => {
                 if let Some(entry) = self.selected() {
                     self.copy(&entry.key, CopyMode::Default);

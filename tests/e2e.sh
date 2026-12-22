@@ -342,6 +342,30 @@ copied 'JSON copied with indentation' '{
 wait_until dismissed hidden
 status_is 'other copies are not recorded' texts=3
 yd clear
+
+# Marked items are copied together, in the order of marking.
+wl-copy a; status_is 'first of two' texts=2
+wl-copy b; status_is 'second of two' texts=3
+show; key shift+Return shift+Return; shot 18-marked; key Return
+copied 'two items copied together' 'b
+a'
+status_is 'items copied together become a new one' texts=4
+wait_until dismissed hidden
+show; transition key shift+Return; transition key Escape
+wl_visible || fail 'Escape closed the panel instead of the selection'
+key Return
+copied 'Escape gives up the selection' b
+wait_until dismissed hidden
+open_tab 3
+files=0
+for file in one two; do wl-copy --type text/uri-list "file://$HOME/$file"; status_is "file $file" "files=$((++files))"; done
+show; key Down shift+Return Up shift+Return Return
+printf 'file://%s\r\n' "$HOME/one" "$HOME/two" >"$HOME/list"
+wait_until 'joined files' bytes_is "$HOME/list" --type text/uri-list
+pass 'files copied together stay files'
+status_is 'joined files' files=3
+wait_until dismissed hidden
+yd clear
 stop_daemon
 
 # The monitor has its own connection. Losing only that one must be visible and temporary.

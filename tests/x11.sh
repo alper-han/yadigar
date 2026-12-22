@@ -124,12 +124,20 @@ copied 'selection stays on the same entry' 'keep this ıİçş'
 copied 'X11 bare text/plain preserves Unicode' 'keep this ıİçş' -target text/plain
 wait_until dismissed hidden
 pass 'copy dismisses panel'
+show
+cm run key down ctrl move abs "$((win_x+300))" "$((win_y+286))" click current left \
+  move abs "$((win_x+300))" "$((win_y+212))" click current left key up ctrl
+shot x11-5-marked.png
+key Return
+copied 'Ctrl+click marks items to copy together' 'newer text
+keep this ıİçş'
+wait_until dismissed hidden
 show; sleep .3; xwd -silent -id "$win" >"$HOME/base"
 python3 "$test_dir/xwindows.py" secret &
 owner_pid=$!
 wait_until 'secret notice' menu_visible
 shot x11-6-secret.png
-status_is 'a copy marked as secret is not recorded' 'texts=2'
+status_is 'a copy marked as secret is not recorded' 'texts=3'
 hide
 kill "$owner_pid"; wait "$owner_pid" || :
 owner_pid=''

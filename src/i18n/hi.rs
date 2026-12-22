@@ -87,6 +87,9 @@ catalog! {
     ActionFailed => "कार्रवाई पूरी नहीं हो सकी";
     Deleted => "मिटाया गया";
     Undo => "पूर्ववत करें";
+    Marked => "{n} चुना गया|{n} चुने गए";
+    CopyTogether => "एक साथ कॉपी करें";
+    ImagesApart => "चित्र एक साथ कॉपी नहीं किए जा सकते";
     Settings => "सेटिंग";
     Language => "भाषा";
     Theme => "थीम";

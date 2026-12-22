@@ -257,6 +257,11 @@ messages! {
     /// Footer (short): the item was deleted. A button offers to undo that.
     Deleted,
     Undo,
+    /// Footer (short): number of marked items, and the button to copy them as one.
+    Marked,
+    CopyTogether,
+    /// Error: images were chosen to be copied together.
+    ImagesApart,
     Settings,
     Language,
     /// Heading for the next three choices.
@@ -360,6 +365,7 @@ mod tests {
             Msg::DetChars,
             Msg::DetLines,
             Msg::DetItems,
+            Msg::Marked,
         ];
         for &lang in Lang::ALL {
             let last = (0..200).map(|n| lang.plural(n)).max().unwrap();

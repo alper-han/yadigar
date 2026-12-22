@@ -87,6 +87,9 @@ catalog! {
     ActionFailed => "Não foi possível concluir a ação";
     Deleted => "Excluído";
     Undo => "Desfazer";
+    Marked => "{n} selecionado|{n} selecionados";
+    CopyTogether => "Copiar juntos";
+    ImagesApart => "Imagens não podem ser copiadas juntas";
     Settings => "Configurações";
     Language => "Idioma";
     Theme => "Tema";

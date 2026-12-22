@@ -13,7 +13,7 @@ use crate::backend::Backend;
 use crate::capture;
 use crate::config::{self, Pause, Settings, ThemeMode};
 use crate::i18n::{self, Lang};
-use crate::store::{Content, Entry, Store};
+use crate::store::{self, Content, Entry, Store};
 use crate::theme::Theme;
 use crate::transform;
 use crate::ui::Ui;
@@ -379,21 +379,38 @@ impl App {
         let Some(entry) = self.store.borrow().get(key).cloned() else {
             return false;
         };
-        self.cancel_pending();
         if let Some(loaded) = ready(&entry) {
+            self.cancel_pending();
             return action(self, &entry, loaded);
         }
+        let work = (*entry).clone();
+        self.in_background(
+            move || load(&work),
+            move |app, loaded| {
+                app.store.borrow().get(&entry.key).is_none()
+                    || loaded.is_some_and(|loaded| action(app, &entry, loaded))
+            },
+        );
+        true
+    }
+
+    /// Load on a worker, then act unless something else was asked meanwhile.
+    fn in_background<T: Send + 'static>(
+        self: &Rc<Self>,
+        load: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+        action: impl FnOnce(&Rc<App>, Option<T>) -> bool + 'static,
+    ) {
+        self.cancel_pending();
         let cancel = gio::Cancellable::new();
         self.pending.replace(Some(cancel.clone()));
         let app = self.clone();
         glib::spawn_future_local(async move {
-            let work = (*entry).clone();
             let worker = cancel.clone();
             let result = gio::spawn_blocking(move || {
                 if worker.is_cancelled() {
                     None
                 } else {
-                    load(&work).ok()
+                    load().ok()
                 }
             })
             .await;
@@ -401,18 +418,10 @@ impl App {
                 return;
             }
             app.pending.take();
-            if !app.visible() || app.store.borrow().get(&entry.key).is_none() {
-                return;
-            }
-            if !result
-                .ok()
-                .flatten()
-                .is_some_and(|loaded| action(&app, &entry, loaded))
-            {
+            if app.visible() && !action(&app, result.ok().flatten()) {
                 app.ui().fail();
             }
         });
-        true
     }
 
     fn with_content(
@@ -439,6 +448,39 @@ impl App {
         self.with_content(key, move |app, entry, content| {
             actions::copy(entry, &content, mode) && app.copied(entry)
         })
+    }
+
+    /// Copy several items as one, which becomes a new item.
+    pub fn copy_together(self: &Rc<Self>, keys: &[String]) -> bool {
+        let store = self.store.borrow();
+        let entries: Option<Vec<_>> = keys
+            .iter()
+            .map(|key| store.get(key).map(|entry| (**entry).clone()))
+            .collect();
+        drop(store);
+        let Some(entries) = entries else {
+            return false;
+        };
+        let now = capture::now_ms();
+        self.in_background(
+            move || store::join(&entries, now),
+            |app, joined| {
+                let Some((entry, content)) = joined else {
+                    return false;
+                };
+                if !actions::copy(&entry, &content, CopyMode::Default) {
+                    return false;
+                }
+                // Our own copies are not captured.
+                if !config::is_private() {
+                    app.store.borrow_mut().ingest(entry);
+                }
+                app.hide();
+                app.favorites_changed();
+                true
+            },
+        );
+        true
     }
 
     fn copied(&self, entry: &Entry) -> bool {

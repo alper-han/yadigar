@@ -87,6 +87,9 @@ catalog! {
     ActionFailed => "تعذّر إكمال الإجراء";
     Deleted => "تم الحذف";
     Undo => "تراجع";
+    Marked => "المحدد: {n}";
+    CopyTogether => "نسخ معًا";
+    ImagesApart => "لا يمكن نسخ الصور معًا";
     Settings => "الإعدادات";
     Language => "اللغة";
     Theme => "المظهر";

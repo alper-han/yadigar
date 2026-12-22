@@ -87,6 +87,9 @@ catalog! {
     ActionFailed => "İşlem tamamlanamadı";
     Deleted => "Silindi";
     Undo => "Geri al";
+    Marked => "{n} seçili";
+    CopyTogether => "Birlikte kopyala";
+    ImagesApart => "Resimler birlikte kopyalanamaz";
     Settings => "Ayarlar";
     Language => "Dil";
     Theme => "Tema";

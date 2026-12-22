@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::actions::CopyMode;
 use crate::classify::{
-    DESCRIBE_BYTES, Detail, Kind, Summary, describe, describe_prefix, is_json, one_line,
+    DESCRIBE_BYTES, Detail, Kind, Summary, describe, describe_prefix, is_json, one_line, plain_text,
 };
 use crate::i18n::{Lang, without_isolates};
 use crate::normalize::{MAX_ITEM, PLAIN_UTF8, normalize};
@@ -393,7 +393,7 @@ impl Entry {
                 text.push_str(&fold(body.valid()));
             } else if self.summary.html
                 && self.plain_len().is_none()
-                && let Some(body) = crate::classify::plain_text(&self.mime, sample)
+                && let Some(body) = plain_text(&self.mime, sample)
             {
                 text.push('\n');
                 text.push_str(&fold(&body));
@@ -577,6 +577,33 @@ pub fn make_rich_entry(mime: &str, data: Vec<u8>, html: Vec<u8>, stamp_ms: i64) 
     }
 }
 
+/// One item made of several, in their order: files among files, and else text
+/// with each item on its own line. Reads contents, so it runs on a worker.
+pub fn join(entries: &[Entry], stamp_ms: i64) -> io::Result<(Entry, Content)> {
+    let size: usize = entries.iter().map(Entry::size).sum();
+    if size > MAX_ITEM {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    let files = entries.iter().all(|entry| entry.summary.kind.is_file());
+    let mut data = Vec::with_capacity(size + entries.len());
+    for entry in entries {
+        let content = entry.content()?;
+        let text = if files {
+            String::from_utf8_lossy(&content.data)
+        } else {
+            plain_text(&entry.mime, &content.data).ok_or(io::ErrorKind::InvalidInput)?
+        };
+        if !data.is_empty() && !data.ends_with(b"\n") {
+            data.push(b'\n');
+        }
+        data.extend_from_slice(text.as_bytes());
+    }
+    let mime = if files { "text/uri-list" } else { PLAIN_UTF8 };
+    let entry = make_entry(mime, data, stamp_ms).ok_or(io::ErrorKind::InvalidData)?;
+    let content = entry.content()?;
+    Ok((entry, content))
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -651,6 +678,41 @@ pub(super) mod tests {
         assert_eq!(modes("text/uri-list", links), [Clean]);
         assert!(modes("text/uri-list", "file:///a?utm_a=1\r\n").is_empty());
         assert!(modes("image/png", "{\"a\": 1}").is_empty());
+    }
+
+    #[test]
+    fn several_items_join_in_order() {
+        let text = |s: &str| make_entry(PLAIN_UTF8, s.as_bytes().to_vec(), 1).unwrap();
+        let html = make_entry("text/html", b"<b>bold</b>".to_vec(), 1).unwrap();
+        let files = |s: &str| make_entry("text/uri-list", s.as_bytes().to_vec(), 1).unwrap();
+        let (one, two) = (files("file:///a%20b\r\nfile:///c"), files("file:///d"));
+        for (entries, mime, expected) in [
+            (
+                vec![text("b\n"), text(" a"), html],
+                PLAIN_UTF8,
+                "b\n a\nbold",
+            ),
+            (
+                vec![two.clone(), one.clone()],
+                "text/uri-list",
+                "file:///d\r\nfile:///a%20b\r\nfile:///c\r\n",
+            ),
+            (
+                vec![text("file:///x"), two.clone()],
+                "text/uri-list",
+                "file:///x\r\nfile:///d\r\n",
+            ),
+            (vec![one, text("a")], PLAIN_UTF8, "/a b\n/c\na"),
+        ] {
+            let (entry, content) = join(&entries, 9).unwrap();
+            assert_eq!((entry.mime.as_str(), entry.stamp_ms), (mime, 9));
+            assert_eq!(std::str::from_utf8(&content.data).unwrap(), expected);
+        }
+        let image = make_entry("image/png", vec![1; 9], 1).unwrap();
+        assert!(join(&[text("a"), image], 9).is_err());
+        let half = make_entry("image/png", vec![1; MAX_ITEM / 2 + 1], 1).unwrap();
+        let error = join(&[half.clone(), half], 9).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
     }
 
     #[test]

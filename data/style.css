@@ -265,6 +265,14 @@ button.yd-float.yd-on {
   border-radius: 0;
 }
 
+/* The place among the items to copy together. */
+.yd-mark {
+  background-color: var(--yd-accent);
+  color: var(--yd-bg);
+  font-size: 16px;
+  font-weight: 600;
+}
+
 /* Not for a quick Ctrl+P. */
 gridview.yd-numbered .yd-number {
   opacity: 1;

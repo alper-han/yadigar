@@ -123,7 +123,7 @@ impl Bound {
         Some(panel)
     }
 
-    /// Left click copies; right click opens the item menu.
+    /// Left click copies, or marks with Ctrl; right click opens the item menu.
     fn attach_clicks(self: &Rc<Self>, widget: &impl IsA<gtk::Widget>) {
         let click = gtk::GestureClick::new();
         click.set_button(0);
@@ -171,7 +171,12 @@ impl Bound {
             }
             let entry = cell.entry.borrow().clone();
             if let (Some(entry), Some(panel)) = (entry, cell.select()) {
-                panel.copy(&entry.key, CopyMode::Default);
+                let keys = gesture.current_event_state();
+                if keys.contains(gdk::ModifierType::CONTROL_MASK) {
+                    panel.toggle_mark(&entry);
+                } else {
+                    panel.copy(&entry.key, CopyMode::Default);
+                }
             }
         });
         widget.add_controller(click);
@@ -240,8 +245,9 @@ fn number_label(item: &gtk::ListItem) -> gtk::Label {
     label
 }
 
-struct RowWidgets {
+pub(super) struct RowWidgets {
     cell: Rc<Bound>,
+    mark: gtk::Label,
     badge: gtk::Overlay,
     swatch: gtk::DrawingArea,
     glyph: gtk::Image,
@@ -262,6 +268,7 @@ impl RowWidgets {
             self.thumb.set_paintable(None::<&gdk::Paintable>);
             self.title.set_text("");
             self.sub.set_text("");
+            self.mark.set_visible(false);
             return;
         };
         let app = app::get();
@@ -301,7 +308,21 @@ impl RowWidgets {
             self.title.remove_css_class("yd-mono");
         }
         self.update_detail(&entry, lang);
+        self.update_mark();
         set_star(&self.star, &self.star_icon, entry.pinned);
+    }
+
+    /// The place of this item among the marked ones.
+    pub(super) fn update_mark(&self) {
+        let panel = self.cell.panel.upgrade();
+        let entry = self.cell.entry.borrow();
+        let place = panel
+            .zip(entry.as_ref())
+            .and_then(|(panel, entry)| panel.mark_of(&entry.key));
+        self.mark.set_visible(place.is_some());
+        if let Some(place) = place {
+            self.mark.set_text(&place.to_string());
+        }
     }
 
     fn update_detail(&self, entry: &Entry, lang: Lang) {
@@ -380,6 +401,12 @@ fn build_row(panel: Weak<Panel>, item: &gtk::ListItem) -> Rc<RowWidgets> {
     badge.set_child(Some(&swatch));
     badge.add_overlay(&thumb);
     badge.add_overlay(&glyph);
+    let mark = gtk::Label::builder()
+        .css_classes(["yd-mark"])
+        .can_target(false)
+        .visible(false)
+        .build();
+    badge.add_overlay(&mark);
     badge.add_overlay(&number_label(item));
     root.append(&badge);
 
@@ -432,8 +459,10 @@ fn build_row(panel: Weak<Panel>, item: &gtk::ListItem) -> Rc<RowWidgets> {
         }
     });
     item.set_child(Some(&root));
+    let list = cell.panel.upgrade();
     let widgets = Rc::new(RowWidgets {
         cell,
+        mark,
         badge,
         swatch,
         glyph,
@@ -445,6 +474,9 @@ fn build_row(panel: Weak<Panel>, item: &gtk::ListItem) -> Rc<RowWidgets> {
         more,
         color,
     });
+    if let Some(panel) = list {
+        panel.add_row(&widgets);
+    }
     // Only mapped rows need age updates; never rebuild the history on a timer.
     let timer = Rc::new(RefCell::new(None::<glib::SourceId>));
     let active = timer.clone();

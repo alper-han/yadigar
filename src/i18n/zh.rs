@@ -87,6 +87,9 @@ catalog! {
     ActionFailed => "操作失败";
     Deleted => "已删除";
     Undo => "撤销";
+    Marked => "已选择 {n} 项";
+    CopyTogether => "一起复制";
+    ImagesApart => "图片不能一起复制";
     Settings => "设置";
     Language => "语言";
     Theme => "主题";

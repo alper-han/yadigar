@@ -87,6 +87,9 @@ catalog! {
     ActionFailed => "Tindakan gagal";
     Deleted => "Dihapus";
     Undo => "Urungkan";
+    Marked => "{n} dipilih";
+    CopyTogether => "Salin bersama";
+    ImagesApart => "Gambar tidak dapat disalin bersama";
     Settings => "Pengaturan";
     Language => "Bahasa";
     Theme => "Tema";

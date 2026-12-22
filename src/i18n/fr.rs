@@ -87,6 +87,9 @@ catalog! {
     ActionFailed => "L’action n’a pas abouti";
     Deleted => "Supprimé";
     Undo => "Annuler";
+    Marked => "Sélection\u{a0}: {n}";
+    CopyTogether => "Copier ensemble";
+    ImagesApart => "Les images ne se copient pas ensemble";
     Settings => "Paramètres";
     Language => "Langue";
     Theme => "Thème";

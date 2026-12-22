@@ -13,7 +13,7 @@ use memchr::memmem::Finder;
 
 use crate::i18n::Lang;
 use crate::vault::{self, Keeper, Vault};
-pub use entry::{Content, Entry, Source, make_entry, make_rich_entry};
+pub use entry::{Content, Entry, Source, join, make_entry, make_rich_entry};
 use entry::{Saved, clean_title, fold, read_favorite};
 
 const MAX_TOTAL: usize = 512 * 1024 * 1024;
