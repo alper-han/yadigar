@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use gtk::glib;
 use gtk::{gdk_pixbuf, prelude::*};
 
-use crate::i18n::{Lang, Msg, trn};
+use crate::i18n::{Lang, Msg, isolate, trn};
 use crate::normalize::{
     PLAIN_UTF8, authority_and_path, decode, file_uri_path, is_uri, is_url, no_space, path_uri,
     quote, split_mime, uri_list_entries,
@@ -86,28 +86,29 @@ pub enum Detail {
 
 impl Detail {
     pub fn render(&self, lang: Lang) -> String {
+        let count = |msg, n: usize| trn(lang, msg, n as u64);
         match self {
-            Self::Chars(n) => trn(lang, Msg::DetChars, n),
+            Self::Chars(n) => count(Msg::DetChars, *n),
             Self::Lines { lines, chars } => format!(
                 "{} · {}",
-                trn(lang, Msg::DetLines, lines),
-                trn(lang, Msg::DetChars, chars)
+                count(Msg::DetLines, *lines),
+                count(Msg::DetChars, *chars)
             ),
-            Self::LinesSize { lines, size } => {
-                format!("{} · {}", trn(lang, Msg::DetLines, lines), human(*size))
-            }
-            Self::Size(n) => human(*n),
-            Self::Dimensions(w, h) => format!("{w}×{h}"),
-            Self::Text(s) => s.clone(),
-            Self::Items { count, dir } => {
-                if *count == 1 {
-                    dir.clone()
-                } else if dir.is_empty() {
-                    trn(lang, Msg::DetItems, count)
-                } else {
-                    format!("{} · {dir}", trn(lang, Msg::DetItems, count))
-                }
-            }
+            Self::LinesSize { lines, size } => format!(
+                "{} · {}",
+                count(Msg::DetLines, *lines),
+                isolate(lang, human(*size))
+            ),
+            Self::Size(n) => isolate(lang, human(*n)),
+            Self::Dimensions(w, h) => isolate(lang, format!("{w}×{h}")),
+            Self::Text(s) => isolate(lang, s.clone()),
+            Self::Items { count: 1, dir } => isolate(lang, dir.clone()),
+            Self::Items { count: n, dir } if dir.is_empty() => count(Msg::DetItems, *n),
+            Self::Items { count: n, dir } => format!(
+                "{} · {}",
+                count(Msg::DetItems, *n),
+                isolate(lang, dir.clone())
+            ),
         }
     }
 }

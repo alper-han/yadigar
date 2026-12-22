@@ -75,10 +75,21 @@ key Escape
 after_popup
 key ctrl+,
 popup_shot x11-4-settings-keyboard.png
-key Down Down Return
-wait_until Turkish grep -qx language=tr "$HOME/.local/state/yadigar/state.ini"
-pass 'keyboard language selection persists'
-after_popup
+# Theme and favorites come first; a right-to-left language mirrors the open panel.
+choose_language() {
+  local -a steps=()
+  local i
+  for (( i = 0; i < $2; i++ )); do steps+=(Down); done
+  key "${steps[@]}" Return
+  wait_until "$1" grep -qx "language=$1" "$HOME/.local/state/yadigar/state.ini"
+  pass "keyboard language selection persists: $1"
+  after_popup
+}
+choose_language ar 13
+shot x11-4-arabic.png
+key ctrl+,
+popup_shot x11-4-settings-arabic.png
+choose_language tr 11
 key ctrl+r
 popup_shot x11-5-retention.png
 key Down Return
@@ -135,7 +146,7 @@ pass 'long preview stays responsive and copies the original bytes'
 yd clear
 show
 key ctrl+,
-key Down Down Down Down Down Down
+key Down Down Down
 popup_shot x11-7-temporary-stars.png
 key Return
 # Let GTK activate the setting before a new clipboard offer refreshes the panel.

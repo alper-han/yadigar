@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use gtk::glib;
 
-use crate::i18n::{RETENTION, TABS};
+use crate::i18n::{Lang, RETENTION, TABS};
 
 const GROUP: &str = "yadigar";
 
@@ -40,7 +40,7 @@ impl ThemeMode {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
-    /// `system`, `en` or `tr`.
+    /// `system` or a language code.
     pub language: &'static str,
     pub theme: ThemeMode,
     pub theme_file: Option<PathBuf>,
@@ -117,7 +117,10 @@ fn value(file: Option<&glib::KeyFile>, key: &str) -> Option<String> {
 }
 
 fn parse_language(s: &str) -> Option<&'static str> {
-    ["system", "en", "tr"].into_iter().find(|&l| l == s)
+    if s == "system" {
+        return Some("system");
+    }
+    Lang::from_code(s).map(Lang::code)
 }
 
 fn parse_retention(s: &str) -> Option<u32> {

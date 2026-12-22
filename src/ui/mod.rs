@@ -147,9 +147,12 @@ impl Ui {
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(&panel);
-        keys.connect_key_pressed(move |_, key, _, state| {
-            weak.upgrade()
-                .map_or(glib::Propagation::Proceed, |p| p.key_pressed(key, state))
+        keys.connect_key_pressed(move |keys, key, _, state| {
+            let event = keys.current_event();
+            let event = event.and_then(|e| e.downcast::<gdk::KeyEvent>().ok());
+            weak.upgrade().map_or(glib::Propagation::Proceed, |p| {
+                p.key_pressed(key, state, event.as_ref())
+            })
         });
         let weak = Rc::downgrade(&panel);
         keys.connect_key_released(move |_, key, _, _| {

@@ -168,7 +168,31 @@ show; transition key Tab; transition key Down; shot 15-compact
 key Return
 wait_until compact bytes_is "$HOME/sample.png" --type image/png
 pass 'compact grid navigation matches visible rows'
+wait_until dismissed hidden
+
+# Shortcuts are Latin letters, also while another layout is active.
+layout() { swaymsg -s "${sockets[0]}" -q input type:keyboard "$@"; }
+layout xkb_layout '"us,ru"'
+layout xkb_switch_layout 1
+show; key ctrl+p
+status_is 'shortcut with a Russian layout' 'private=on'
+key ctrl+p; status_is 'shortcut with a Russian layout again' 'private=off'
+layout xkb_layout us
 stop_daemon
+
+# From right to left, the next image is on the left.
+state=$HOME/.local/state/yadigar/state.ini
+printf '[yadigar]\nlanguage=ar\ntab=1\n' >"$state"
+start_daemon
+status_is 'right-to-left start' 'images=0 links=1'
+wl-copy --type image/png <"$HOME/sample.png"; status_is 'right-to-left first image' 'images=1'
+wl-copy --type image/png <"$HOME/2.png"; status_is 'right-to-left second image' 'images=2'
+wait_until 'own copy' bytes_is "$HOME/2.png" --type image/png
+show; transition key Left; shot 15-right-to-left; key Return
+wait_until 'mirrored grid' bytes_is "$HOME/sample.png" --type image/png
+pass 'arrow keys follow a right-to-left grid'
+stop_daemon
+printf '[yadigar]\ntab=1\n' >"$state"
 
 # Reload an original image larger than the in-memory summary, then unstar it.
 start_daemon

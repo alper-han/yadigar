@@ -1,149 +1,290 @@
-//! Built-in English and Turkish strings.
+//! Built-in strings. Each language has one file with every message, so a
+//! missing translation does not compile.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Lang {
-    En,
-    Tr,
-}
+/// The strings of one language. Counted messages list their plural forms
+/// separated by `|`, in the order of `Lang::plural`, or one that always fits.
+macro_rules! catalog {
+    ($($name:ident => $text:literal;)*) => {
+        use super::Msg;
 
-macro_rules! messages {
-    ($($name:ident => $en:literal, $tr:literal;)*) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum Msg { $($name),* }
-
-        impl Msg {
-            #[cfg(test)]
-            pub const ALL: &[Msg] = &[$(Msg::$name),*];
-        }
-
-        pub fn tr(lang: Lang, msg: Msg) -> &'static str {
-            match (lang, msg) {
-                $((Lang::En, Msg::$name) => $en, (Lang::Tr, Msg::$name) => $tr,)*
+        pub fn tr(msg: Msg) -> &'static str {
+            match msg {
+                $(Msg::$name => $text,)*
             }
         }
     };
 }
 
+mod ar;
+mod bn;
+mod en;
+mod es;
+mod fr;
+mod hi;
+mod id;
+mod pt;
+mod ru;
+mod tr;
+mod ur;
+mod zh;
+
+macro_rules! languages {
+    ($($lang:ident => $module:ident, $code:literal, $name:literal;)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Lang { $($lang),* }
+
+        impl Lang {
+            /// In the order of the settings menu.
+            pub const ALL: &[Lang] = &[$(Lang::$lang),*];
+
+            /// Language code in settings and locale names.
+            pub fn code(self) -> &'static str {
+                match self { $(Lang::$lang => $code),* }
+            }
+
+            /// The language's own name.
+            pub fn name(self) -> &'static str {
+                match self { $(Lang::$lang => $name),* }
+            }
+        }
+
+        pub fn tr(lang: Lang, msg: Msg) -> &'static str {
+            match lang { $(Lang::$lang => $module::tr(msg)),* }
+        }
+    };
+}
+
+languages! {
+    Id => id, "id", "Bahasa Indonesia";
+    En => en, "en", "English";
+    Es => es, "es", "Español";
+    Fr => fr, "fr", "Français";
+    Pt => pt, "pt", "Português (Brasil)";
+    Tr => tr, "tr", "Türkçe";
+    Ru => ru, "ru", "Русский";
+    Ar => ar, "ar", "العربية";
+    Ur => ur, "ur", "اردو";
+    Hi => hi, "hi", "हिन्दी";
+    Bn => bn, "bn", "বাংলা";
+    Zh => zh, "zh", "简体中文";
+}
+
+impl Lang {
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|lang| lang.code().eq_ignore_ascii_case(code))
+    }
+
+    /// Written from right to left.
+    pub fn rtl(self) -> bool {
+        matches!(self, Self::Ar | Self::Ur)
+    }
+
+    /// Which plural form fits `n`.
+    fn plural(self, n: u64) -> usize {
+        match self {
+            // The noun does not change after a number.
+            Self::Bn | Self::Id | Self::Tr | Self::Zh => 0,
+            Self::En | Self::Es | Self::Ur => usize::from(n != 1),
+            Self::Fr | Self::Hi | Self::Pt => usize::from(n > 1),
+            Self::Ru => match (n % 10, n % 100) {
+                (1, tens) if tens != 11 => 0,
+                (2..=4, tens) if !(12..=14).contains(&tens) => 1,
+                _ => 2,
+            },
+            Self::Ar => match (n, n % 100) {
+                (0..=2, _) => n as usize,
+                (_, 3..=10) => 3,
+                (_, 11..) => 4,
+                _ => 5,
+            },
+        }
+    }
+}
+
+macro_rules! messages {
+    ($($(#[$context:meta])* $name:ident,)*) => {
+        /// Every text of the interface, with its place for translators.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Msg { $($(#[$context])* $name),* }
+
+        impl Msg {
+            #[cfg(test)]
+            const ALL: &[Msg] = &[$(Msg::$name),*];
+        }
+    };
+}
+
 messages! {
-    Title => "Clipboard", "Pano";
-    PrivateOff => "Private mode", "Gizli mod";
-    PrivateOn => "Recording paused", "Kayıt durdu";
-    Clear => "Clear", "Temizle";
-    Cancel => "Cancel", "Vazgeç";
-    ClearConfirm => "Clear all except favorites", "Favoriler hariç temizle";
-    Search => "Search clipboard…", "Panoda ara…";
-    TabTexts => "Texts", "Metinler";
-    TabImages => "Images", "Resimler";
-    TabLinks => "Links", "Bağlantılar";
-    TabFiles => "Files", "Dosyalar";
-    TabFavorites => "Favorites", "Favoriler";
-    RetShort0 => "Session", "Oturum";
-    RetShort15 => "15 min", "15 dk";
-    RetShort60 => "1 h", "1 sa";
-    RetShort360 => "6 h", "6 sa";
-    RetShort1440 => "24 h", "24 sa";
-    RetLong0 => "End of session", "Oturum sonu";
-    RetLong15 => "15 minutes", "15 dakika";
-    RetLong60 => "1 hour", "1 saat";
-    RetLong360 => "6 hours", "6 saat";
-    RetLong1440 => "24 hours", "24 saat";
-    KindText => "Text", "Metin";
-    KindCode => "Code", "Kod";
-    KindColor => "Color", "Renk";
-    KindEmail => "Email", "E-posta";
-    KindHtml => "HTML", "HTML";
-    KindUrl => "Link", "Bağlantı";
-    KindFile => "File", "Dosya";
-    KindFolder => "Folder", "Klasör";
-    KindVideo => "Video", "Video";
-    KindAudio => "Audio", "Ses";
-    KindImage => "Image", "Resim";
-    AgeNow => "Now", "Şimdi";
-    AgeMin => "{n} min ago", "{n} dk önce";
-    AgeHour => "{n} h ago", "{n} sa önce";
-    DetChars => "{n} chars", "{n} karakter";
-    DetLines => "{n} lines", "{n} satır";
-    DetItems => "{n} items", "{n} öğe";
-    HintSwitch => "Switch", "Sekme";
-    HintCopy => "Copy", "Kopyala";
-    HintPreview => "Preview", "Önizle";
-    HintDelete => "Delete", "Sil";
-    HintClose => "Close", "Kapat";
-    MenuCopy => "Copy", "Kopyala";
-    MenuPreview => "Preview", "Önizle";
-    MenuFormatted => "Copy formatted", "Biçimli kopyala";
-    MenuBrowser => "Open in browser", "Tarayıcıda aç";
-    ItemMenu => "Item menu", "Öğe menüsü";
-    ClearSearch => "Clear search", "Aramayı temizle";
-    MenuMail => "Compose email", "E-posta yaz";
-    MenuLocation => "Open location", "Konumu aç";
-    MenuPath => "Copy path", "Yolu kopyala";
-    MenuQr => "Show QR code", "QR kod göster";
-    StarSession => "Star for this session", "Bu oturumda favoriye ekle";
-    StarDisk => "Save locally (unencrypted)", "Diske kaydet (şifresiz)";
-    SessionOnly => "This session only", "Yalnızca bu oturum";
-    LocalDisk => "On disk (unencrypted)", "Diskte (şifresiz)";
-    MenuUnpin => "Remove from favorites", "Favorilerden çıkar";
-    MenuDelete => "Delete", "Sil";
-    EmptyTab => "This tab is empty", "Bu sekme henüz boş";
-    EmptySearch => "No results in this tab", "Bu sekmede sonuç yok";
-    EmptyFavorites => "Starred items stay here", "Yıldızladığın kayıtlar burada kalır";
-    EmptyPrivate => "Private mode is on; nothing is recorded", "Gizli mod açık, geçmiş kaydedilmiyor";
-    CaptureLost => "New copies aren’t being saved. Reconnecting…", "Yeni kopyaladıkların kaydedilmiyor. Yeniden bağlanılıyor…";
-    KeyAbsent => "Basic protection: no keyring found", "Temel koruma: anahtarlık bulunamadı";
-    KeyLocked => "Basic protection: the keyring is locked or unavailable", "Temel koruma: anahtarlık kilitli veya kullanılamıyor";
-    KeyHidden => "Some favorites stay hidden until the keyring is available", "Anahtarlık açılana kadar bazı favoriler gizli kalır";
-    KeyLost => "Saved favorites can’t be opened. Their key or files are missing or damaged", "Kayıtlı favoriler açılamıyor. Anahtar veya dosyalar eksik ya da bozuk";
-    Preview => "Preview", "Önizleme";
-    QrCode => "QR code", "QR kod";
-    NoPreview => "No preview", "Önizleme yok";
-    QrUnavailable => "QR code unavailable", "QR oluşturulamadı";
-    ActionFailed => "Action failed", "İşlem tamamlanamadı";
-    Settings => "Settings", "Ayarlar";
-    Language => "Language", "Dil";
-    Theme => "Theme", "Tema";
-    System => "System", "Sistem";
-    Dark => "Dark", "Koyu";
-    Light => "Light", "Açık";
+    /// Panel heading.
+    Title,
+    /// Header button (short): starts private mode, which records nothing.
+    PrivateOff,
+    /// The same button while private mode is on: recording is paused.
+    PrivateOn,
+    /// Header button (short): opens a menu to clear the history.
+    Clear,
+    /// First row of that menu: close it, change nothing.
+    Cancel,
+    /// Second row: delete the whole history, keep favorites.
+    ClearConfirm,
+    /// Placeholder of the search field.
+    Search,
+    /// Tabs (short): the kinds of items in the history.
+    TabTexts,
+    TabImages,
+    TabLinks,
+    TabFiles,
+    /// Tab, and heading of a settings section: where favorites are kept.
+    TabFavorites,
+    /// Header button (short): how long the history is kept. `0` is until the
+    /// end of the login session.
+    RetShort0,
+    RetShort15,
+    RetShort60,
+    RetShort360,
+    RetShort1440,
+    /// The same choices, spelled out in a menu.
+    RetLong0,
+    RetLong15,
+    RetLong60,
+    RetLong360,
+    RetLong1440,
+    /// Kind of an item, singular, first word of its description.
+    KindText,
+    /// Source code.
+    KindCode,
+    KindColor,
+    /// An email address.
+    KindEmail,
+    KindHtml,
+    KindUrl,
+    KindFile,
+    KindFolder,
+    KindVideo,
+    KindAudio,
+    KindImage,
+    /// When an item was copied.
+    AgeNow,
+    AgeMin,
+    AgeHour,
+    /// Older items show a numeric date, in `strftime` notation.
+    AgeDate,
+    /// Size of an item.
+    DetChars,
+    DetLines,
+    /// Number of copied files.
+    DetItems,
+    /// Footer (short), next to the Tab key: go to the next tab.
+    HintSwitch,
+    /// Footer (short), next to the keys Enter, Del and Esc. Also in menus and
+    /// on buttons.
+    Copy,
+    Delete,
+    Close,
+    /// Footer (short), next to the Space key: look at the item.
+    HintPreview,
+    /// The same in the item menu.
+    MenuPreview,
+    /// Copy with bold, links and so on, not as plain text.
+    MenuFormatted,
+    MenuBrowser,
+    /// Name of the "…" button that opens the item menu.
+    ItemMenu,
+    /// Button in the search field.
+    ClearSearch,
+    /// Write a message to the copied address.
+    MenuMail,
+    /// Show the copied file in the file manager.
+    MenuLocation,
+    /// Copy the path of the copied file as text.
+    MenuPath,
+    MenuQr,
+    /// Star an item; it is lost with the login session.
+    StarSession,
+    /// Star an item; it is saved.
+    StarDisk,
+    /// Settings, below "Favorites": keep them for this login session only.
+    SessionOnly,
+    /// Settings, below "Favorites": save them encrypted.
+    LocalDisk,
+    MenuUnpin,
+    /// Shown in place of the list.
+    EmptyTab,
+    EmptySearch,
+    EmptyFavorites,
+    EmptyPrivate,
+    /// Notice: copied items are not being recorded at the moment.
+    CaptureLost,
+    /// Notices on the favorites tab. The keyring is the desktop's service for
+    /// passwords and keys (GNOME Keyring, KWallet). Without it favorites are
+    /// encrypted too, but with a key kept in a plain file: basic protection.
+    KeyAbsent,
+    KeyLocked,
+    KeyHidden,
+    KeyLost,
+    /// Title of the preview page.
+    Preview,
+    QrCode,
+    NoPreview,
+    QrUnavailable,
+    ActionFailed,
+    Settings,
+    Language,
+    /// Heading for the next three choices.
+    Theme,
+    /// Same as the system, for both the language and the theme.
+    System,
+    Dark,
+    Light,
 }
 
-/// Message with its `{n}` placeholder filled in.
-pub fn trn(lang: Lang, msg: Msg, n: impl std::fmt::Display) -> String {
-    let n = n.to_string();
-    if lang == Lang::En && n == "1" {
-        match msg {
-            Msg::DetChars => return "1 char".into(),
-            Msg::DetLines => return "1 line".into(),
-            Msg::DetItems => return "1 item".into(),
-            _ => {}
-        }
+/// Message for `n`, in the right plural form.
+pub fn trn(lang: Lang, msg: Msg, n: u64) -> String {
+    let forms = tr(lang, msg);
+    forms
+        .split('|')
+        .nth(lang.plural(n))
+        .unwrap_or(forms)
+        .replace("{n}", &n.to_string())
+}
+
+const ISOLATE: [char; 2] = ['\u{2068}', '\u{2069}'];
+
+/// Keep sizes, paths and other foreign text in order within a sentence that
+/// runs from right to left.
+pub fn isolate(lang: Lang, text: String) -> String {
+    if lang.rtl() {
+        let [start, end] = ISOLATE;
+        format!("{start}{text}{end}")
+    } else {
+        text
     }
-    tr(lang, msg).replace("{n}", &n)
 }
 
-/// `setting` is `en`, `tr` or `system`; `names` are the locale names in
-/// preference order (`glib::language_names()`). The first English or Turkish
-/// name decides; anything else falls back to English.
+/// Undo `isolate`, for searching.
+pub fn without_isolates(text: String) -> String {
+    if text.contains(ISOLATE) {
+        text.replace(ISOLATE, "")
+    } else {
+        text
+    }
+}
+
+/// `setting` is a language code or `system`; `names` are the locale names in
+/// preference order (`glib::language_names()`). The first supported one
+/// decides; anything else falls back to English.
 pub fn detect<S: AsRef<str>>(setting: &str, names: &[S]) -> Lang {
-    match setting {
-        "en" => return Lang::En,
-        "tr" => return Lang::Tr,
-        _ => {}
-    }
-    for name in names {
-        let code = name
-            .as_ref()
-            .split(['_', '-', '.', '@'])
-            .next()
-            .unwrap_or("");
-        if code.eq_ignore_ascii_case("tr") {
-            return Lang::Tr;
-        }
-        if code.eq_ignore_ascii_case("en") {
-            return Lang::En;
-        }
-    }
-    Lang::En
+    Lang::from_code(setting)
+        .or_else(|| {
+            names.iter().find_map(|name| {
+                let code = name.as_ref().split(['_', '-', '.', '@']).next()?;
+                Lang::from_code(code)
+            })
+        })
+        .unwrap_or(Lang::En)
 }
 
 /// Retention choices in minutes with their short and long labels.
@@ -169,26 +310,76 @@ mod tests {
 
     #[test]
     fn detects_language() {
-        assert_eq!(detect("system", &["tr_TR.UTF-8", "tr"]), Lang::Tr);
-        assert_eq!(detect("system", &["TR-tr"]), Lang::Tr);
-        assert_eq!(detect("system", &["de_DE"]), Lang::En);
-        assert_eq!(detect("en", &["tr"]), Lang::En);
-        assert_eq!(detect("tr", &["en_US"]), Lang::Tr);
-        assert_eq!(detect("system", &["en_GB", "tr"]), Lang::En);
-        assert_eq!(detect("system", &["tro", "C"]), Lang::En);
+        for (setting, names, expected) in [
+            ("system", &["tr_TR.UTF-8", "tr"][..], Lang::Tr),
+            ("system", &["TR-tr"], Lang::Tr),
+            ("system", &["de_DE"], Lang::En),
+            ("system", &["de_DE", "fr_CH", "en"], Lang::Fr),
+            ("system", &["pt_PT.UTF-8"], Lang::Pt),
+            ("system", &["zh_TW.UTF-8", "zh_TW", "zh", "C"], Lang::Zh),
+            ("system", &["en_GB", "tr"], Lang::En),
+            ("system", &["tro", "C"], Lang::En),
+            ("en", &["tr"], Lang::En),
+            ("ur", &["en_US"], Lang::Ur),
+        ] {
+            assert_eq!(detect(setting, names), expected, "{setting} {names:?}");
+        }
     }
 
     #[test]
-    fn every_message_is_translated() {
-        for &msg in Msg::ALL {
-            assert!(!tr(Lang::En, msg).is_empty(), "{msg:?}");
-            assert!(!tr(Lang::Tr, msg).is_empty(), "{msg:?}");
-            assert_eq!(
-                tr(Lang::En, msg).contains("{n}"),
-                tr(Lang::Tr, msg).contains("{n}")
-            );
+    fn counted_messages_have_every_plural_form() {
+        let counted = [
+            Msg::AgeMin,
+            Msg::AgeHour,
+            Msg::DetChars,
+            Msg::DetLines,
+            Msg::DetItems,
+        ];
+        for &lang in Lang::ALL {
+            let last = (0..200).map(|n| lang.plural(n)).max().unwrap();
+            for &msg in Msg::ALL {
+                let text = tr(lang, msg);
+                let place = format!("{lang:?} {msg:?}");
+                assert!(!text.trim().is_empty() && text.trim() == text, "{place}");
+                let forms: Vec<_> = text.split('|').collect();
+                if counted.contains(&msg) {
+                    assert!([1, last + 1].contains(&forms.len()), "{place}");
+                    // Only forms for a single number may leave it out.
+                    assert!(forms.last().unwrap().contains("{n}"), "{place}");
+                } else {
+                    assert_eq!(forms.len(), 1, "{place}");
+                    assert!(!text.contains(['{', '}']), "{place}");
+                }
+            }
         }
-        assert_eq!(trn(Lang::Tr, Msg::AgeMin, 5), "5 dk önce");
-        assert_eq!(trn(Lang::En, Msg::DetChars, 1), "1 char");
+    }
+
+    #[test]
+    fn plural_forms_follow_the_number() {
+        for (lang, expected) in [
+            (Lang::En, "0 lines, 1 line, 2 lines, 21 lines"),
+            (Lang::Tr, "0 satır, 1 satır, 2 satır, 21 satır"),
+            (Lang::Fr, "0 ligne, 1 ligne, 2 lignes, 21 lignes"),
+            (Lang::Ru, "0 строк, 1 строка, 2 строки, 21 строка"),
+        ] {
+            let lines = [0, 1, 2, 21].map(|n| trn(lang, Msg::DetLines, n));
+            assert_eq!(lines.join(", "), expected);
+        }
+        let ru = |n| Lang::Ru.plural(n);
+        assert_eq!([5, 11, 12, 14, 22, 111, 122].map(ru), [2, 2, 2, 2, 1, 2, 1]);
+        let ar = |n| Lang::Ar.plural(n);
+        assert_eq!(
+            [0, 1, 2, 3, 10, 11, 99, 100, 102, 103, 111].map(ar),
+            [0, 1, 2, 3, 3, 4, 4, 5, 5, 3, 4]
+        );
+    }
+
+    #[test]
+    fn only_right_to_left_text_is_isolated() {
+        let size = || "64×48".to_owned();
+        assert_eq!(isolate(Lang::En, size()), "64×48");
+        let isolated = isolate(Lang::Ar, size());
+        assert_eq!(isolated, "\u{2068}64×48\u{2069}");
+        assert_eq!(without_isolates(isolated), "64×48");
     }
 }

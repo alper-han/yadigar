@@ -11,7 +11,7 @@ use crate::actions::CopyMode;
 use crate::app;
 use crate::classify::Kind;
 use crate::config::ThemeMode;
-use crate::i18n::{Msg, RETENTION, tr};
+use crate::i18n::{Lang, Msg, RETENTION, tr};
 use crate::store::Entry;
 
 fn row(
@@ -67,7 +67,7 @@ pub fn fill_item(panel: &Rc<Panel>, column: &gtk::Box, entry: &Entry) -> Vec<gtk
     let lang = app::get().lang();
     let kind = entry.summary.kind;
     let mut actions: Vec<(&str, Msg, ItemAction)> = vec![
-        ("content_copy", Msg::MenuCopy, |p, k| {
+        ("content_copy", Msg::Copy, |p, k| {
             p.copy(k, CopyMode::Default)
         }),
         ("visibility", Msg::MenuPreview, |p, k| {
@@ -101,7 +101,7 @@ pub fn fill_item(panel: &Rc<Panel>, column: &gtk::Box, entry: &Entry) -> Vec<gtk
             p.set_pinned(k, true)
         }));
     }
-    actions.push(("delete", Msg::MenuDelete, |p, k| p.delete(k)));
+    actions.push(("delete", Msg::Delete, |p, k| p.delete(k)));
 
     actions
         .into_iter()
@@ -168,28 +168,17 @@ pub fn fill_settings(popover: &gtk::Popover) {
     let lang = app.lang();
     let settings = app.settings();
     let column = column(popover);
+    // GTK does not count the scrollbar in the width of the menu.
+    column.set_margin_end(14);
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
+        .overlay_scrolling(false)
+        .propagate_natural_width(true)
         .propagate_natural_height(true)
-        .max_content_height(420)
+        .max_content_height(440)
         .build();
     popover.set_child(Some(&scroll));
     scroll.set_child(Some(&column));
-    column.append(&heading(tr(lang, Msg::Language)));
-    for (code, name) in [
-        ("system", tr(lang, Msg::System)),
-        ("en", "English"),
-        ("tr", "Türkçe"),
-    ] {
-        let icon_name = if settings.language == code {
-            "check"
-        } else {
-            "notes"
-        };
-        column.append(&row(popdown(popover), icon_name, name, move || {
-            app::get().set_language(code)
-        }));
-    }
     column.append(&heading(tr(lang, Msg::Theme)));
     for (mode, msg) in [
         (ThemeMode::System, Msg::System),
@@ -220,6 +209,18 @@ pub fn fill_settings(popover: &gtk::Popover) {
         };
         column.append(&row(popdown(popover), icon, tr(lang, msg), move || {
             app::get().set_session_only(session)
+        }));
+    }
+    column.append(&heading(tr(lang, Msg::Language)));
+    let languages = Lang::ALL.iter().map(|l| (l.code(), l.name()));
+    for (code, name) in std::iter::once(("system", tr(lang, Msg::System))).chain(languages) {
+        let icon_name = if settings.language == code {
+            "check"
+        } else {
+            "notes"
+        };
+        column.append(&row(popdown(popover), icon_name, name, move || {
+            app::get().set_language(code)
         }));
     }
 }

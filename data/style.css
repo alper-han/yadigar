@@ -85,6 +85,10 @@ button.yd-icon.yd-star.yd-on {
   color: var(--yd-muted);
 }
 
+.yd-search:dir(rtl) {
+  padding: 0 14px 0 6px;
+}
+
 .yd-search:focus-within {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--yd-accent) 42%, transparent);
 }
@@ -324,6 +328,15 @@ popover.yd-menu button:focus-visible,
 popover.yd-menu button:focus-visible {
   outline: 2px solid var(--yd-accent);
   outline-offset: -2px;
+}
+
+popover.yd-menu scrollbar {
+  background: transparent;
+  border: none;
+}
+
+popover.yd-menu scrollbar slider {
+  background-color: color-mix(in srgb, var(--yd-muted) 55%, transparent);
 }
 
 popover.yd-menu button image,

@@ -162,7 +162,8 @@
           };
           description = ''
             Defaults written to {file}`~/.config/yadigar/config.ini` (section `[yadigar]`).
-            Keys: `language` (system, en, tr), `theme` (system, dark, light),
+            Keys: `language` (system, ar, bn, en, es, fr, hi, id, pt, ru, tr, ur, zh),
+            `theme` (system, dark, light),
             `theme_file` (absolute path), `retention` (0, 15, 60, 360, 1440 minutes).
             Set `favorites = "session"` to prevent reading or writing saved favorites.
             Other choices made in the panel take precedence over defaults.

@@ -9,7 +9,7 @@ use memchr::memmem::Finder;
 use sha2::{Digest, Sha256};
 
 use crate::classify::{DESCRIBE_BYTES, Detail, Summary, describe, describe_prefix};
-use crate::i18n::Lang;
+use crate::i18n::{Lang, without_isolates};
 use crate::normalize::{MAX_ITEM, PLAIN_UTF8, normalize};
 use crate::vault::{Keeper, Vault, hex};
 
@@ -342,7 +342,7 @@ impl Entry {
         if query.find(text.as_bytes()).is_some() {
             return true;
         }
-        let detail = self.summary.detail.render(lang);
+        let detail = without_isolates(self.summary.detail.render(lang));
         let detail = if query.needle().contains(&b' ') {
             format!("{} {detail}", self.summary.label)
         } else {

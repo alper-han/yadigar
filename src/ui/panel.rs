@@ -16,10 +16,10 @@ use crate::store::Entry;
 
 const HINTS: [(&str, Msg); 5] = [
     ("Tab", Msg::HintSwitch),
-    ("Enter", Msg::HintCopy),
+    ("Enter", Msg::Copy),
     ("Space", Msg::HintPreview),
-    ("Del", Msg::HintDelete),
-    ("Esc", Msg::HintClose),
+    ("Del", Msg::Delete),
+    ("Esc", Msg::Close),
 ];
 const TAB_ICONS: [&str; 5] = ["notes", "image", "link", "folder", "star"];
 const IMAGES_TAB: usize = 1;
@@ -142,7 +142,8 @@ impl Panel {
         content.set_margin_bottom(22);
         content.set_margin_start(22);
         content.set_margin_end(22);
-        root.set_child(Some(&content));
+        // An overlay child, so that long texts never widen the panel.
+        root.add_overlay(&content);
 
         // Header
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 5);
@@ -296,6 +297,7 @@ impl Panel {
         error.set_visible(false);
         error.set_hexpand(true);
         error.set_xalign(0.0);
+        error.set_ellipsize(gtk::pango::EllipsizeMode::End);
         footer.append(&hints);
         footer.append(&error);
         content.append(&footer);
@@ -663,8 +665,8 @@ impl Panel {
         name_button(&self.clear_button, tr(lang, Msg::Clear));
         name_button(&self.settings_button, tr(lang, Msg::Settings));
         name_button(&self.search_clear, tr(lang, Msg::ClearSearch));
-        name_button(&self.close, tr(lang, Msg::HintClose));
-        name_button(&self.preview.close, tr(lang, Msg::HintClose));
+        name_button(&self.close, tr(lang, Msg::Close));
+        name_button(&self.preview.close, tr(lang, Msg::Close));
         self.search
             .set_placeholder_text(Some(tr(lang, Msg::Search)));
         for (tab, msg) in self.tabs.iter().zip(TABS) {
@@ -674,7 +676,7 @@ impl Panel {
         for (label, (_, msg)) in self.hint_labels.iter().zip(HINTS) {
             label.set_text(tr(lang, msg));
         }
-        self.preview.copy_label.set_text(tr(lang, Msg::MenuCopy));
+        self.preview.copy_label.set_text(tr(lang, Msg::Copy));
         if self.error.is_visible() {
             self.error.set_text(tr(lang, Msg::ActionFailed));
         }
@@ -922,10 +924,15 @@ impl Panel {
         self.menu_layer.set_visible(true);
     }
 
-    /// Item menu for the selected entry, from the keyboard (Menu, Shift+F10).
+    /// Item menu for the selected entry, from the keyboard (Menu, Shift+F10),
+    /// at the side of the row's own menu button.
     fn show_menu_for_selected(self: &Rc<Self>) {
         if let Some(entry) = self.selected() {
-            let x = f64::from(self.stack.width() - 250);
+            let x = if self.lang().rtl() {
+                0.0
+            } else {
+                f64::from(self.stack.width() - 250)
+            };
             self.show_menu(&entry, &self.stack, x, 8.0);
         }
     }
@@ -1086,6 +1093,7 @@ impl Panel {
         self: &Rc<Self>,
         key: gdk::Key,
         state: gdk::ModifierType,
+        event: Option<&gdk::KeyEvent>,
     ) -> glib::Propagation {
         use gdk::Key;
         let enter = matches!(key, Key::Return | Key::KP_Enter | Key::ISO_Enter);
@@ -1130,15 +1138,21 @@ impl Panel {
         }
         let modifiers = state & gtk::accelerator_get_default_mod_mask();
         let ctrl = gdk::ModifierType::CONTROL_MASK;
-        if modifiers == ctrl && key == Key::p {
+        // Also with a layout like Russian or Arabic active, which has no "p".
+        let shortcut = |wanted: Key| {
+            modifiers == ctrl
+                && (key == wanted
+                    || event.is_some_and(|e| e.matches(wanted, ctrl) != gdk::KeyMatch::None))
+        };
+        if shortcut(Key::p) {
             self.private.button.emit_clicked();
             return glib::Propagation::Stop;
         }
-        if modifiers == ctrl && key == Key::comma {
+        if shortcut(Key::comma) {
             self.settings_button.popup();
             return glib::Propagation::Stop;
         }
-        if modifiers == ctrl && key == Key::r {
+        if shortcut(Key::r) {
             self.retention_button.popup();
             return glib::Propagation::Stop;
         }
@@ -1151,6 +1165,7 @@ impl Panel {
         }
         let images = self.tab.get() == IMAGES_TAB;
         let step = i64::from(self.grid.max_columns());
+        let forward = if self.lang().rtl() { -1 } else { 1 };
         match key {
             Key::Escape => app::get().hide(),
             Key::Menu => self.show_menu_for_selected(),
@@ -1161,9 +1176,11 @@ impl Panel {
             }
             Key::Down | Key::KP_Down => self.move_by(step),
             Key::Up | Key::KP_Up => self.move_by(-step),
-            Key::Left | Key::KP_Left if images && self.search.text().is_empty() => self.move_by(-1),
+            Key::Left | Key::KP_Left if images && self.search.text().is_empty() => {
+                self.move_by(-forward)
+            }
             Key::Right | Key::KP_Right if images && self.search.text().is_empty() => {
-                self.move_by(1)
+                self.move_by(forward)
             }
             _ if enter => {
                 if let Some(entry) = self.selected() {
@@ -1214,6 +1231,7 @@ fn text_view(text: Option<&str>, markup: Option<&str>) -> gtk::ScrolledWindow {
     }
     if let Some(markup) = markup {
         view.set_monospace(true);
+        view.set_direction(gtk::TextDirection::Ltr);
         let mut start = buffer.start_iter();
         buffer.insert_markup(&mut start, markup);
     }

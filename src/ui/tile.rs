@@ -11,7 +11,7 @@ use super::{icon, name_button};
 use crate::actions::CopyMode;
 use crate::app;
 use crate::classify::{Kind, human};
-use crate::i18n::{Lang, Msg, tr, trn};
+use crate::i18n::{Lang, Msg, isolate, tr, trn};
 use crate::preview;
 use crate::store::Entry;
 
@@ -43,7 +43,7 @@ fn accent_class(kind: Kind) -> Option<&'static str> {
 }
 
 pub fn age(lang: Lang, stamp_ms: i64, now_ms: i64) -> String {
-    let minutes = now_ms.saturating_sub(stamp_ms).max(0) / 60_000;
+    let minutes = now_ms.saturating_sub(stamp_ms).max(0) as u64 / 60_000;
     if minutes < 1 {
         tr(lang, Msg::AgeNow).to_owned()
     } else if minutes < 60 {
@@ -52,7 +52,7 @@ pub fn age(lang: Lang, stamp_ms: i64, now_ms: i64) -> String {
         trn(lang, Msg::AgeHour, minutes / 60)
     } else {
         glib::DateTime::from_unix_local(stamp_ms / 1000)
-            .and_then(|d| d.format("%d.%m.%Y"))
+            .and_then(|d| d.format(tr(lang, Msg::AgeDate)))
             .map(|s| s.to_string())
             .unwrap_or_default()
     }
@@ -283,13 +283,16 @@ impl RowWidgets {
 
     fn update_detail(&self, entry: &Entry, lang: Lang) {
         let s = &entry.summary;
-        let mut parts = vec![tr(lang, s.kind.msg()).to_owned(), s.detail.render(lang)];
+        let kind = isolate(lang, tr(lang, s.kind.msg()).to_owned());
+        let mut parts = vec![kind, s.detail.render(lang)];
         if s.kind == Kind::Image && matches!(s.detail, crate::classify::Detail::Dimensions(..)) {
-            parts.push(human(entry.size() as u64));
+            parts.push(isolate(lang, human(entry.size() as u64)));
         }
         parts.push(age(lang, entry.stamp_ms, crate::capture::now_ms()));
         parts.retain(|p| !p.is_empty());
-        self.sub.set_text(&parts.join("  ·  "));
+        // Pango takes the direction from the first letter, even an isolated one.
+        let mark = if lang.rtl() { "\u{200f}" } else { "" };
+        self.sub.set_text(&format!("{mark}{}", parts.join("  ·  ")));
     }
 }
 
@@ -462,8 +465,8 @@ impl SquareWidgets {
             entry.summary.detail,
             crate::classify::Detail::Dimensions(..)
         ) {
-            self.strip
-                .set_text(&format!("{detail}\n{}", human(entry.size() as u64)));
+            let size = isolate(lang, human(entry.size() as u64));
+            self.strip.set_text(&format!("{detail}\n{size}"));
         } else {
             self.strip.set_text(&detail);
         }

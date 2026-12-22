@@ -103,8 +103,15 @@ pub fn startup(gtk_app: &gtk::Application, backend: Backend) {
     }
 }
 
+/// The chosen language. Also sets the direction of existing and new widgets.
 fn language(settings: &Settings) -> Lang {
-    i18n::detect(settings.language, &glib::language_names())
+    let lang = i18n::detect(settings.language, &glib::language_names());
+    gtk::Widget::set_default_direction(if lang.rtl() {
+        gtk::TextDirection::Rtl
+    } else {
+        gtk::TextDirection::Ltr
+    });
+    lang
 }
 
 /// New item from a monitor (main thread).
