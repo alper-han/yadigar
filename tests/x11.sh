@@ -147,7 +147,7 @@ click_star
 status_is starred favorites=1
 yd clear
 status_is 'session star survives clear' 'favorites=1'
-[[ -z $(find "$HOME/.local/share/yadigar/favorites" -type f -print -quit) ]] || fail 'session star leaked to disk'
+[[ -z $(find "$HOME/.local/share/yadigar" -type f ! -name index -print -quit) ]] || fail 'session star leaked to disk'
 stop_daemon
 start_daemon YADIGAR_BACKEND=x11
 status_is 'temporary stars disappear at restart' 'texts=0 images=0 links=0 files=0 favorites=0'

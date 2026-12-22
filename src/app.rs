@@ -1,5 +1,7 @@
 //! Primary-instance state, commands and history operations.
 
+mod keys;
+
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
@@ -14,6 +16,7 @@ use crate::i18n::{self, Lang};
 use crate::store::{Content, Entry, Store};
 use crate::theme::Theme;
 use crate::ui::Ui;
+use keys::Keys;
 
 pub struct App {
     pub gtk: gtk::Application,
@@ -24,8 +27,10 @@ pub struct App {
     fingerprint: Cell<config::Fingerprint>,
     prune_timer: RefCell<Option<glib::SourceId>>,
     pending: RefCell<Option<gio::Cancellable>>,
+    saving: Cell<bool>,
     pub theme: Rc<Theme>,
     ui: RefCell<Option<Rc<Ui>>>,
+    keys: Keys,
     _hold: gio::ApplicationHoldGuard,
 }
 
@@ -65,8 +70,14 @@ pub fn startup(gtk_app: &gtk::Application, backend: Backend) {
     let app = Rc::new(App {
         gtk: gtk_app.clone(),
         backend,
-        store: RefCell::new(Store::load(config::data_dir(), settings.session_only)),
+        store: RefCell::new(Store::load(
+            config::data_dir(),
+            config::key_file(),
+            settings.session_only,
+        )),
+        keys: Keys::default(),
         pending: RefCell::default(),
+        saving: Cell::new(false),
         lang: Cell::new(language(&settings)),
         fingerprint: Cell::new(config::fingerprint(&settings)),
         settings: RefCell::new(settings),
@@ -78,6 +89,13 @@ pub fn startup(gtk_app: &gtk::Application, backend: Backend) {
     APP.with(|a| {
         let _ = a.set(app.clone());
     });
+    // Favorites are written in the background. Finish them also when systemd
+    // or the session ends the program.
+    glib_unix::unix_signal_add_local_once(rustix::process::Signal::TERM.as_raw(), || {
+        get().gtk.quit()
+    });
+    gtk_app.connect_shutdown(|_| get().store.borrow_mut().flush());
+    app.start_keys();
 
     match backend {
         Backend::Wayland(proto) => capture::wayland::start(proto),
@@ -164,20 +182,29 @@ impl App {
             return;
         }
         let settings = config::load();
-        self.store
-            .borrow_mut()
-            .set_session_only(settings.session_only);
+        self.apply_session_only(settings.session_only);
         self.fingerprint.set(config::fingerprint(&settings));
         self.lang.set(language(&settings));
         self.theme.apply(&settings);
         *self.settings.borrow_mut() = settings;
     }
 
+    fn apply_session_only(&self, on: bool) {
+        if self.settings.borrow().session_only == on {
+            return;
+        }
+        self.settings.borrow_mut().session_only = on;
+        self.store.borrow_mut().set_session_only(on);
+        get().start_keys();
+    }
+
     pub fn show(&self) {
         self.reload_if_changed();
         self.prune();
+        get().recheck_keys();
         let ui = self.ui();
         ui.show();
+        self.report_failure();
     }
 
     pub fn hide(&self) {
@@ -248,8 +275,7 @@ impl App {
             return;
         }
         self.cancel_pending();
-        self.settings.borrow_mut().session_only = on;
-        self.store.borrow_mut().set_session_only(on);
+        self.apply_session_only(on);
         self.prune();
         self.refresh();
     }
@@ -276,19 +302,21 @@ impl App {
         }
     }
 
-    /// Resident items stay synchronous. A late read must never overwrite a
+    /// Small items stay synchronous. A late read must never overwrite a
     /// newer clipboard, or launch a handler after the user dismissed the panel.
-    fn with_content(
+    fn with_entry<T: Send + 'static>(
         self: &Rc<Self>,
         key: &str,
-        action: impl FnOnce(&App, &Entry, Content) -> bool + 'static,
+        ready: impl FnOnce(&Entry) -> Option<T>,
+        load: impl FnOnce(&Entry) -> std::io::Result<T> + Send + 'static,
+        action: impl FnOnce(&App, &Entry, T) -> bool + 'static,
     ) -> bool {
         let Some(entry) = self.store.borrow().get(key).cloned() else {
             return false;
         };
         self.cancel_pending();
-        if let Some(content) = entry.resident() {
-            return action(self, &entry, content.clone());
+        if let Some(loaded) = ready(&entry) {
+            return action(self, &entry, loaded);
         }
         let cancel = gio::Cancellable::new();
         self.pending.replace(Some(cancel.clone()));
@@ -300,7 +328,7 @@ impl App {
                 if worker.is_cancelled() {
                     None
                 } else {
-                    work.content().ok()
+                    load(&work).ok()
                 }
             })
             .await;
@@ -308,24 +336,26 @@ impl App {
                 return;
             }
             app.pending.take();
-            if !app.visible()
-                || !app
-                    .store
-                    .borrow()
-                    .get(&entry.key)
-                    .is_some_and(|e| Rc::ptr_eq(e, &entry))
-            {
+            if !app.visible() || app.store.borrow().get(&entry.key).is_none() {
                 return;
             }
             if !result
                 .ok()
                 .flatten()
-                .is_some_and(|content| action(&app, &entry, content))
+                .is_some_and(|loaded| action(&app, &entry, loaded))
             {
                 app.ui().fail();
             }
         });
         true
+    }
+
+    fn with_content(
+        self: &Rc<Self>,
+        key: &str,
+        action: impl FnOnce(&App, &Entry, Content) -> bool + 'static,
+    ) -> bool {
+        self.with_entry(key, |e| e.resident().cloned(), Entry::content, action)
     }
 
     pub fn copy(self: &Rc<Self>, key: &str, mode: CopyMode) -> bool {
@@ -349,26 +379,65 @@ impl App {
         })
     }
 
-    pub fn delete(&self, key: &str) -> bool {
-        let ok = self.store.borrow_mut().delete(key).is_ok();
-        self.prune();
-        self.refresh();
-        ok
+    pub fn delete(self: &Rc<Self>, key: &str) {
+        self.store.borrow_mut().delete(key);
+        self.favorites_changed();
     }
 
     pub fn set_pinned(self: &Rc<Self>, key: &str, pinned: bool) -> bool {
         if !pinned {
-            return self.with_content(key, |app, entry, content| {
-                let ok = app.store.borrow_mut().unpin(&entry.key, content).is_ok();
-                app.prune();
-                app.refresh();
-                ok
-            });
+            return self.with_entry(
+                key,
+                Entry::in_memory,
+                Entry::reload,
+                |app, entry, source| {
+                    app.store.borrow_mut().unpin(&entry.key, source);
+                    get().favorites_changed();
+                    true
+                },
+            );
         }
         let ok = self.store.borrow_mut().pin(key).is_ok();
+        self.favorites_changed();
+        ok
+    }
+
+    /// Show a change at once and save it in the background.
+    fn favorites_changed(self: &Rc<Self>) {
         self.prune();
         self.refresh();
-        ok
+        if self.saving.replace(true) {
+            return;
+        }
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            loop {
+                let job = app.store.borrow().save();
+                let idle = job.is_none();
+                if let Some(job) = job {
+                    let _ = job.await;
+                }
+                let changed = app.store.borrow_mut().settle();
+                if changed {
+                    app.prune();
+                    app.refresh();
+                }
+                if app.visible() {
+                    app.report_failure();
+                }
+                if idle && !changed {
+                    break;
+                }
+            }
+            app.saving.set(false);
+        });
+    }
+
+    /// Tell about a star or a removal that was undone, once the panel is open.
+    fn report_failure(&self) {
+        if self.store.borrow_mut().take_failure() {
+            self.ui().fail();
+        }
     }
 
     pub fn status(&self) -> String {
@@ -384,7 +453,7 @@ impl App {
             "window"
         };
         format!(
-            "capture={} shell={shell} private={} retention={} texts={} images={} links={} files={} favorites={}",
+            "capture={} shell={shell} private={} retention={} texts={} images={} links={} files={} favorites={} protection={}",
             capture,
             if config::is_private() { "on" } else { "off" },
             self.settings.borrow().retention,
@@ -393,6 +462,7 @@ impl App {
             counts[2],
             counts[3],
             counts[4],
+            self.protection().name(),
         )
     }
 }

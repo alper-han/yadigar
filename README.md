@@ -116,9 +116,29 @@ Right-click an item for more actions. **Clear** removes unstarred items without 
 
 ## Privacy
 
-History stays in memory. By default, starred items are saved locally **without encryption**. To keep favorites in memory only, choose **Settings → Favorites → This session only**.
+History stays in memory. By default, starred items are saved locally and **encrypted**, with a key kept by your desktop’s keyring (Secret Service). To keep favorites in memory only, choose **Settings → Favorites → This session only**.
 
-Pause before copying passwords. Pausing doesn’t erase existing history or stop other clipboard managers.
+Pause before copying passwords. Pausing doesn’t erase existing history or stop other clipboard managers. Copies that a password manager marks as secret with `x-kde-passwordManagerHint` are skipped.
+
+<details>
+<summary>What does the encryption protect, and what if I have no keyring?</summary>
+
+| Keyring | Favorites |
+| --- | --- |
+| Available | Saved with the keyring’s key. |
+| None installed | Saved with a key file, `~/.local/state/yadigar/favorites.key`. The Favorites tab says **Basic protection**. |
+| Locked, stopped or not answering | Those saved with its key stay hidden, and return when it does. New ones use the key file, and keep it. |
+
+Yadigar never waits for the keyring: history, search and copying work without it. It never opens a keyring’s dialogs either, so one that must ask before storing a key, such as KeePassXC, counts as locked.
+
+- **With a keyring**, copied files, backups and a stolen disk reveal nothing readable. Programs running as you can still ask an unlocked keyring for the key.
+- **With basic protection**, the favorite files alone are unreadable. Anyone who can read all your files can also read the key file.
+- Other programs running as you can’t read Yadigar’s memory, but an administrator (root) can.
+- The systemd service keeps Yadigar’s memory out of swap. Hibernation still writes all memory to disk, so use encrypted swap for that, or if you start Yadigar another way.
+- If the key is lost, its favorites can’t be recovered. Yadigar leaves their files in `~/.local/share/yadigar` and never replaces a key they still need. A key deleted while Yadigar is running is put back. To start over, quit Yadigar and delete `vault-keyring` or `vault-local` there.
+- Version 0.1.0 saved favorites without encryption. They are neither used nor deleted; remove `favorites` and `favorites.ini` from the same folder.
+
+</details>
 
 <details>
 <summary>What happens to saved favorites in session-only mode?</summary>

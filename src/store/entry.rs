@@ -1,0 +1,460 @@
+//! One clipboard item: its content, in memory or on disk, and its summary.
+
+use std::cell::OnceCell;
+use std::io;
+use std::sync::Arc;
+
+use gtk::glib;
+use memchr::memmem::Finder;
+use sha2::{Digest, Sha256};
+
+use crate::classify::{DESCRIBE_BYTES, Detail, Summary, describe, describe_prefix};
+use crate::i18n::Lang;
+use crate::normalize::{MAX_ITEM, PLAIN_UTF8, normalize};
+use crate::vault::{Keeper, Vault, hex};
+
+const SEARCH_BYTES: usize = 4096;
+// A single atomic favorite: normalized UTF-8 (never contains NUL), NUL, raw HTML.
+const RICH: &str = "application/x-yadigar-text-html";
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    /// Identifies the content in memory. Never written outside a vault.
+    pub key: String,
+    pub stamp_ms: i64,
+    pub mime: String,
+    pub(super) source: Source,
+    pub summary: Summary,
+    pub pinned: bool,
+    pub(super) saved: Option<Saved>,
+    search_text: OnceCell<String>,
+}
+
+/// The encrypted file of a favorite.
+#[derive(Clone, Debug)]
+pub(super) struct Saved {
+    pub vault: Arc<Vault>,
+    pub name: String,
+}
+
+#[derive(Clone, Debug)]
+pub enum Source {
+    Memory(Content),
+    /// Only on disk. A worker reads it.
+    Deferred {
+        size: usize,
+        plain_len: Option<usize>,
+        sample: glib::Bytes,
+    },
+}
+
+/// Only complete, validated bytes can reach an action or a decoder.
+#[derive(Clone, Debug)]
+pub struct Content {
+    pub data: glib::Bytes,
+    pub(super) rich: Option<glib::Bytes>,
+}
+
+impl Content {
+    fn parse(payload: Vec<u8>, rich: bool) -> Option<Self> {
+        let payload = glib::Bytes::from_owned(payload.into_boxed_slice());
+        if !rich {
+            return Some(Self {
+                data: payload,
+                rich: None,
+            });
+        }
+        let end = memchr::memchr(0, &payload)?;
+        if end == 0 || end + 1 == payload.len() || std::str::from_utf8(&payload[..end]).is_err() {
+            return None;
+        }
+        Some(Self {
+            data: glib::Bytes::from_bytes(&payload, ..end),
+            rich: Some(payload),
+        })
+    }
+
+    pub(super) fn stored(&self) -> &glib::Bytes {
+        self.rich.as_ref().unwrap_or(&self.data)
+    }
+
+    pub fn formatted(&self) -> glib::Bytes {
+        match &self.rich {
+            Some(payload) => glib::Bytes::from_bytes(payload, self.data.len() + 1..),
+            None => self.data.clone(),
+        }
+    }
+}
+
+// Match Turkish text typed with either a Turkish or an ASCII keyboard.
+pub(super) fn fold(text: &str) -> String {
+    if !text.contains(['İ', 'ı']) {
+        return text.to_lowercase();
+    }
+    text.chars()
+        .flat_map(|c| match c {
+            'İ' | 'ı' => 'i'.to_lowercase(),
+            _ => c.to_lowercase(),
+        })
+        .collect()
+}
+
+impl Entry {
+    pub fn resident(&self) -> Option<&Content> {
+        match &self.source {
+            Source::Memory(content) => Some(content),
+            Source::Deferred { .. } => None,
+        }
+    }
+
+    /// The complete item without disk I/O.
+    pub fn in_memory(&self) -> Option<Source> {
+        match &self.source {
+            Source::Memory(_) => Some(self.source.clone()),
+            Source::Deferred { .. } => None,
+        }
+    }
+
+    /// A favorite read back from disk to stay in memory. Runs on a worker,
+    /// like `content`.
+    pub fn reload(&self) -> io::Result<Source> {
+        Ok(Source::Memory(self.content()?))
+    }
+
+    pub fn size(&self) -> usize {
+        match &self.source {
+            Source::Memory(content) => content.stored().len(),
+            Source::Deferred { size, .. } => *size,
+        }
+    }
+
+    /// Bytes this item keeps in memory.
+    pub(super) fn footprint(&self) -> usize {
+        match &self.source {
+            Source::Memory(content) => content.stored().len(),
+            Source::Deferred { sample, .. } => sample.len(),
+        }
+    }
+
+    fn plain_len(&self) -> Option<usize> {
+        match &self.source {
+            Source::Memory(content) => content.rich.as_ref().map(|_| content.data.len()),
+            Source::Deferred { plain_len, .. } => *plain_len,
+        }
+    }
+
+    fn stored_mime(&self) -> &str {
+        if self.plain_len().is_some() {
+            RICH
+        } else {
+            &self.mime
+        }
+    }
+
+    /// Disk I/O, decryption and verification run on a worker,
+    /// not the GTK thread.
+    pub fn content(&self) -> io::Result<Content> {
+        let (size, rich) = match &self.source {
+            Source::Memory(content) => return Ok(content.clone()),
+            Source::Deferred {
+                size, plain_len, ..
+            } => (*size, plain_len.is_some()),
+        };
+        let saved = self.saved.as_ref().ok_or(io::ErrorKind::InvalidData)?;
+        let raw = saved.vault.read(&saved.name)?;
+        if raw.len() != size || key_of(self.stored_mime(), &raw) != self.key {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Content::parse(raw, rich).ok_or(io::ErrorKind::InvalidData.into())
+    }
+
+    pub(super) fn keeper(&self) -> Option<Keeper> {
+        self.saved.as_ref().map(|saved| saved.vault.keeper)
+    }
+
+    fn sample(&self) -> &[u8] {
+        match &self.source {
+            Source::Memory(content) => &content.data[..content.data.len().min(SEARCH_BYTES)],
+            Source::Deferred { sample, .. } => sample,
+        }
+    }
+
+    /// Give a star its file in `vault`. Returns the bytes to write, or `None`
+    /// when they are not in memory.
+    pub(super) fn save_in(&mut self, vault: Arc<Vault>) -> Option<(String, glib::Bytes)> {
+        let stored = self.resident()?.stored().clone();
+        let name = glib::uuid_string_random().to_string();
+        self.saved = Some(Saved {
+            vault,
+            name: name.clone(),
+        });
+        Some((name, stored))
+    }
+
+    /// Add this favorite to the index of its vault.
+    pub(super) fn list_in(&self, index: &glib::KeyFile) {
+        let Some(saved) = &self.saved else { return };
+        index.set_string(&saved.name, "key", &self.key);
+        index.set_string(&saved.name, "mime", self.stored_mime());
+        if self.size() > DESCRIBE_BYTES {
+            if let Some(n) = self.plain_len() {
+                index.set_uint64(&saved.name, "plain_bytes", n as u64);
+            }
+            if let Detail::LinesSize { lines, .. } = self.summary.detail {
+                index.set_uint64(&saved.name, "lines", lines as u64);
+            }
+        }
+        index.set_int64(&saved.name, "stamp", self.stamp_ms);
+    }
+
+    /// Whether a saved favorite is too large to stay in memory too.
+    pub(super) fn over_budget(&self, remaining: &mut usize) -> bool {
+        if self.resident().is_none() {
+            return false;
+        }
+        let footprint = self.footprint();
+        if self.size() > DESCRIBE_BYTES || footprint > *remaining {
+            return true;
+        }
+        *remaining -= footprint;
+        false
+    }
+
+    pub(super) fn keep_on_disk(&mut self) {
+        self.source = Source::Deferred {
+            size: self.size(),
+            plain_len: self.plain_len(),
+            sample: search_sample(&self.mime, self.sample()),
+        };
+    }
+
+    pub(super) fn is_saved_as(&self, name: &str) -> bool {
+        self.saved.as_ref().is_some_and(|saved| saved.name == name)
+    }
+
+    /// The outcome of writing or removing the file is still open.
+    pub(super) fn unsettled(&self) -> bool {
+        self.saved
+            .as_ref()
+            .is_some_and(|saved| saved.vault.pending(&saved.name))
+    }
+
+    pub(super) fn matches(&self, query: &Finder<'_>, lang: Lang) -> bool {
+        let text = self.search_text.get_or_init(|| {
+            let mut text = fold(&self.summary.label);
+            // Bound search work independently of the payload size. Never scan
+            // an entire large clipboard entry on each keypress.
+            let sample = self.sample();
+            if self.mime == PLAIN_UTF8
+                && sample != self.summary.label.as_bytes()
+                && let Some(body) = sample.utf8_chunks().next()
+            {
+                text.push('\n');
+                text.push_str(&fold(body.valid()));
+            } else if self.summary.html
+                && self.plain_len().is_none()
+                && let Some(body) = crate::classify::plain_text(&self.mime, sample)
+            {
+                text.push('\n');
+                text.push_str(&fold(&body));
+            }
+            text
+        });
+        if query.find(text.as_bytes()).is_some() {
+            return true;
+        }
+        let detail = self.summary.detail.render(lang);
+        let detail = if query.needle().contains(&b' ') {
+            format!("{} {detail}", self.summary.label)
+        } else {
+            detail
+        };
+        query.find(fold(&detail).as_bytes()).is_some()
+    }
+}
+
+fn search_sample(mime: &str, prefix: &[u8]) -> glib::Bytes {
+    if mime.starts_with("image/") {
+        glib::Bytes::from_static(b"")
+    } else {
+        glib::Bytes::from(&prefix[..prefix.len().min(SEARCH_BYTES)])
+    }
+}
+
+pub(super) fn key_of(mime: &str, data: &[u8]) -> String {
+    // Saved favorites are checked against this format: MIME, NUL, payload.
+    let mut sum = Sha256::new();
+    sum.update(mime.as_bytes());
+    sum.update([0]);
+    sum.update(data);
+    hex(&sum.finalize())
+}
+
+fn build(mime: String, data: Vec<u8>, stamp_ms: i64, key: String) -> Option<Entry> {
+    let rich = mime == RICH;
+    let content = Content::parse(data, rich)?;
+    let mime = if rich { PLAIN_UTF8.to_owned() } else { mime };
+    let mut summary = describe(&mime, &content.data);
+    summary.html |= rich;
+    Some(Entry {
+        key,
+        stamp_ms,
+        mime,
+        source: Source::Memory(content),
+        summary,
+        pinned: false,
+        saved: None,
+        search_text: OnceCell::new(),
+    })
+}
+
+/// Read what `Entry::list_in` wrote to an index, and the start of the file.
+/// `None` for a file that is damaged or does not match its record.
+pub(super) fn read_favorite(
+    vault: &Arc<Vault>,
+    name: &str,
+    index: &glib::KeyFile,
+) -> io::Result<Option<Entry>> {
+    let text = |field: &str| index.string(name, field).map(|s| s.to_string());
+    let (Ok(key), Ok(mime)) = (text("key"), text("mime")) else {
+        return Ok(None);
+    };
+    let stamp_ms = index.int64(name, "stamp").unwrap_or(0).max(0);
+    let number = |field: &str| {
+        index
+            .uint64(name, field)
+            .ok()
+            .and_then(|n| usize::try_from(n).ok())
+    };
+    let (head, size) = match vault.read_head(name, 0) {
+        Ok(head) => head,
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    let saved = Some(Saved {
+        vault: vault.clone(),
+        name: name.to_owned(),
+    });
+    if size == head.len() {
+        if key_of(&mime, &head) != key {
+            return Ok(None);
+        }
+        return Ok(build(mime, head, stamp_ms, key).map(|entry| Entry {
+            pinned: true,
+            saved,
+            ..entry
+        }));
+    }
+
+    // The separator of a rich favorite may lie beyond the first chunk.
+    // The complete record is always split and verified again before use.
+    let plain_len = (mime == RICH).then(|| {
+        memchr::memchr(0, &head)
+            .or_else(|| number("plain_bytes").filter(|&n| n >= head.len() && n < size))
+            .unwrap_or(size)
+    });
+    let mime = if plain_len.is_some() {
+        PLAIN_UTF8.to_owned()
+    } else {
+        mime
+    };
+    let visible_len = plain_len.unwrap_or(size);
+    let head = &head[..visible_len.min(head.len())];
+    let mut summary = describe_prefix(&mime, head, visible_len, || {
+        number("lines")
+            .filter(|&n| n > 0 && n <= visible_len)
+            .unwrap_or(1)
+    });
+    summary.html |= plain_len.is_some();
+    let source = Source::Deferred {
+        size,
+        plain_len,
+        sample: search_sample(&mime, head),
+    };
+    Ok(Some(Entry {
+        key,
+        stamp_ms,
+        mime,
+        source,
+        summary,
+        pinned: true,
+        saved,
+        search_text: OnceCell::new(),
+    }))
+}
+
+/// Normalize, classify and hash a captured item; safe off the main thread.
+pub fn make_entry(mime: &str, data: Vec<u8>, stamp_ms: i64) -> Option<Entry> {
+    let (mime, data) = normalize(mime, data)?;
+    let key = key_of(&mime, &data);
+    build(mime, data, stamp_ms, key)
+}
+
+pub fn make_rich_entry(mime: &str, data: Vec<u8>, html: Vec<u8>, stamp_ms: i64) -> Option<Entry> {
+    // Some owners advertise their HTML bytes unchanged under every text alias.
+    // There is no independent plain rendition to prefer or store in that case.
+    if data == html {
+        return make_entry("text/html", html, stamp_ms);
+    }
+    let Some((mime, mut plain)) = normalize(mime, data) else {
+        return make_entry("text/html", html, stamp_ms);
+    };
+    if html.len() < MAX_ITEM - plain.len() && !html.iter().all(u8::is_ascii_whitespace) {
+        plain.reserve_exact(1 + html.len());
+        plain.push(0);
+        plain.extend_from_slice(&html);
+        let key = key_of(RICH, &plain);
+        build(RICH.to_owned(), plain, stamp_ms, key)
+    } else {
+        let key = key_of(&mime, &plain);
+        build(mime, plain, stamp_ms, key)
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::classify::Kind;
+
+    #[test]
+    fn item_keys_never_change() {
+        // Saved favorites with another key would count as damaged.
+        let key = key_of(PLAIN_UTF8, "İşık".as_bytes());
+        assert_eq!(
+            key,
+            "4a8dcaef563c30f984202c2e356e7b1a9ef1970bfbe5b28cfdb9f4be3879a79e"
+        );
+    }
+
+    /// Bytes that do not compress.
+    pub fn noise(len: usize) -> Vec<u8> {
+        let mut state = 1u64;
+        let next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 32) as u8
+        };
+        std::iter::repeat_with(next).take(len).collect()
+    }
+
+    #[test]
+    fn rich_text_fallbacks_keep_usable_content() {
+        let html = b"<p>first</p><p>second</p>";
+        let entry = make_rich_entry(PLAIN_UTF8, vec![], html.to_vec(), 1).unwrap();
+        assert_eq!(entry.summary.label, "first");
+        assert!(entry.matches(&Finder::new("second"), Lang::En));
+        let plain = b"  https://example.org/ \n";
+        let entry = make_rich_entry(PLAIN_UTF8, plain.to_vec(), vec![1; MAX_ITEM], 1).unwrap();
+        assert_eq!(entry.summary.kind, Kind::Url);
+        assert_eq!(entry.content().unwrap().data.as_ref(), plain);
+        assert!(!entry.summary.html);
+    }
+}

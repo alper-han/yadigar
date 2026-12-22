@@ -80,6 +80,11 @@ pub fn data_dir() -> PathBuf {
     app_dir(glib::user_data_dir())
 }
 
+/// Used only without a Secret Service. Kept apart from the encrypted favorites.
+pub fn key_file() -> PathBuf {
+    app_dir(glib::user_state_dir()).join("favorites.key")
+}
+
 /// User theme: `theme_file` from config.ini, else `<config>/yadigar/theme.css`.
 pub fn theme_css(settings: &Settings) -> PathBuf {
     settings
@@ -213,6 +218,13 @@ pub fn private_dir(path: &Path) -> io::Result<()> {
 
 /// Replace `path` atomically with a 0600 file holding `data`.
 pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    write_private_with(path, |file| file.write_all(data))
+}
+
+pub fn write_private_with(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     private_dir(parent)?;
     let tmp = parent.join(format!(".{}.tmp", glib::uuid_string_random()));
@@ -221,8 +233,7 @@ pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(&tmp)?;
-    let result = file
-        .write_all(data)
+    let result = write(&mut file)
         .and_then(|()| file.sync_data())
         .and_then(|()| fs::rename(&tmp, path));
     if result.is_err() {

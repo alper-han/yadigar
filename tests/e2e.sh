@@ -198,9 +198,67 @@ stop_daemon
 rm "$HOME/.config/yadigar/config.ini"
 start_daemon
 status_is 'disk favorite still intact' 'links=1 files=0 favorites=1'
-stop_daemon
 
-printf '[yadigar]\ntab=0\n' >"$HOME/.local/state/yadigar/state.ini"
+# The order of favorites is written in the background and must survive an exit.
+open_tab() {
+  stop_daemon
+  printf '[yadigar]\ntab=%s\n' "$1" >"$HOME/.local/state/yadigar/state.ini"
+  start_daemon
+  wait_until restart has_status private=off
+}
+open_tab 0
+wl-copy 'newer favorite'; status_is 'second favorite captured' 'texts=1'
+show; menu; key Down; key Down; key Down; key Return
+status_is 'second favorite' 'favorites=2'
+terminate() { kill -TERM "$daemon_pid"; wait "$daemon_pid" || fail 'unclean end'; daemon_pid=''; }
+for quit in stop_daemon terminate; do
+  open_tab 4
+  status_is 'favorites restored' 'favorites=2'
+  wl-copy unrelated; status_is unrelated texts=2
+  show; key Down; key Return; wait_until dismissed hidden
+  older=$(clipboard)
+  [[ $older == https://example.org/demo || $older == 'newer favorite' ]] || fail "copied '$older'"
+  "$quit"
+  start_daemon
+  status_is 'favorites restored' 'favorites=2'
+  wl-copy unrelated; status_is unrelated texts=2
+  show; key Return
+  copied "reused favorite stays first after $quit" "$older"
+done
+
+# Writing a large favorite takes longer than quitting, and may fail.
+open_tab 1
+{ printf '\x89PNG\r\n\x1a\n'; head -c 30000000 /dev/urandom; } >"$HOME/noise.png"
+wl-copy --type image/png <"$HOME/noise.png"
+status_is 'huge image captured' 'images=1'
+vault=$HOME/.local/share/yadigar/vault-local
+mv "$vault/index" "$HOME/index"; mkdir "$vault/index"
+star_image
+status_is 'a star that cannot be saved goes away' 'images=1 links=1 files=0 favorites=2'
+wait_until 'failed write' grep -q 'could not save favorites' "$HOME/yadigar.log"
+wait_until 'failed star' has_status favorites=2
+shot 17-star-failed
+rmdir "$vault/index"; mv "$HOME/index" "$vault/index"
+: >"$HOME/yadigar.log"
+hide
+files_left() { (( $(find "$vault" -type f | wc -l) == $1 )); }
+for quit in stop_daemon terminate; do
+  star_image; "$quit"
+  start_daemon
+  status_is "a star survives $quit" 'images=1 links=1 files=0 favorites=3'
+  show; key Return
+  wait_until 'huge favorite' bytes_is "$HOME/noise.png" --type image/png
+  pass 'huge favorite is complete'
+  wait_until dismissed hidden
+  show; key Delete
+  status_is 'huge favorite deleted' 'images=0 links=1 files=0 favorites=2'
+  wait_until 'deleted file' files_left 3
+  hide
+  wl-copy --type image/png <"$HOME/noise.png"
+  status_is 'huge image captured again' 'images=1'
+done
+open_tab 0
+stop_daemon
 
 # The monitor has its own connection. Losing only that one must be visible and temporary.
 python3 "$test_dir/wlproxy.py" "$WAYLAND_DISPLAY" monitor-proxy "$HOME/cut" &
@@ -213,7 +271,7 @@ differs_from() { below_search after && ! cmp -s "$HOME/$1.png" "$HOME/after.png"
 for lang in en tr; do
   start_daemon WAYLAND_DISPLAY=monitor-proxy LANGUAGE="$lang"
   status_is "$lang monitor through its own connection" "capture=$capture"
-  wl-copy "before $lang"; status_is 'recorded before the loss' 'texts=1'
+  wl-copy "before $lang"; status_is 'recorded before the loss' 'texts=2'
   show; sleep .3; below_search recording
   touch "$HOME/cut"
   status_is 'lost monitor is reported' 'capture=unavailable'
@@ -225,7 +283,7 @@ for lang in en tr; do
   status_is 'monitor reconnects' "capture=$capture"
   wait_until 'notice removed' same_as recording
   pass 'panel notice disappears'
-  wl-copy "after $lang"; status_is 'recorded after reconnecting' 'texts=2'
+  wl-copy "after $lang"; status_is 'recorded after reconnecting' 'texts=3'
   (( $(grep -c 'clipboard monitor stopped' "$HOME/yadigar.log") == 1 )) || fail 'expected one monitor diagnostic'
   : >"$HOME/yadigar.log"
   stop_daemon

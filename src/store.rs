@@ -1,384 +1,275 @@
-//! In-memory session history plus favorites persisted under the data dir.
+//! In-memory session history plus favorites saved in encrypted vaults.
 
-use std::cell::OnceCell;
-use std::fs;
-use std::io::{self, Read};
+mod entry;
+
+use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
-use gtk::glib;
+use gtk::{gio, glib};
 use memchr::memmem::Finder;
-use sha2::{Digest, Sha256};
 
-use crate::classify::{DESCRIBE_BYTES, Detail, Summary, describe, describe_prefix};
-use crate::config;
 use crate::i18n::Lang;
-use crate::normalize::{MAX_ITEM, PLAIN_UTF8, normalize};
+use crate::vault::{self, Keeper, Vault};
+pub use entry::{Content, Entry, Source, make_entry, make_rich_entry};
+use entry::{fold, read_favorite};
 
 const MAX_TOTAL: usize = 128 * 1024 * 1024;
 const MAX_COUNT: usize = 750;
-const SEARCH_BYTES: usize = 4096;
 const FAVORITE_BYTES: usize = 8 * 1024 * 1024;
-// A single atomic favorite: normalized UTF-8 (never contains NUL), NUL, raw HTML.
-const RICH: &str = "application/x-yadigar-text-html";
 
-#[derive(Clone, Debug)]
-pub struct Entry {
-    pub key: String,
-    pub stamp_ms: i64,
-    pub mime: String,
-    source: Source,
-    pub summary: Summary,
-    pub pinned: bool,
-    search_text: OnceCell<String>,
+/// Which copy stays of a favorite saved in both vaults.
+#[derive(Clone, Copy, Debug)]
+enum Keep {
+    Loaded,
+    Known,
+    /// Neither copy is readable.
+    Both,
 }
 
-#[derive(Clone, Debug)]
-enum Source {
-    Memory(Content),
-    Favorite {
-        path: PathBuf,
-        size: usize,
-        plain_len: Option<usize>,
-        sample: glib::Bytes,
-    },
+/// A vault opened with the right key, and its favorites.
+pub struct Loaded {
+    vault: Arc<Vault>,
+    entries: Vec<Entry>,
+    /// The index still lists favorites that cannot be used.
+    dropped: bool,
+    compared: HashMap<String, Keep>,
 }
 
-/// Only complete, validated bytes can reach an action or a decoder.
-#[derive(Clone, Debug)]
-pub struct Content {
-    pub data: glib::Bytes,
-    rich: Option<glib::Bytes>,
-}
-
-impl Content {
-    fn parse(payload: Vec<u8>, rich: bool) -> Option<Self> {
-        let payload = glib::Bytes::from_owned(payload.into_boxed_slice());
-        if !rich {
-            return Some(Self {
-                data: payload,
-                rich: None,
-            });
-        }
-        let end = memchr::memchr(0, &payload)?;
-        if end == 0 || end + 1 == payload.len() || std::str::from_utf8(&payload[..end]).is_err() {
-            return None;
-        }
-        Some(Self {
-            data: glib::Bytes::from_bytes(&payload, ..end),
-            rich: Some(payload),
-        })
-    }
-
-    fn stored(&self) -> &glib::Bytes {
-        self.rich.as_ref().unwrap_or(&self.data)
-    }
-
-    pub fn formatted(&self) -> glib::Bytes {
-        match &self.rich {
-            Some(payload) => glib::Bytes::from_bytes(payload, self.data.len() + 1..),
-            None => self.data.clone(),
-        }
-    }
-}
-
-// Match Turkish text typed with either a Turkish or an ASCII keyboard.
-fn fold(text: &str) -> String {
-    if !text.contains(['İ', 'ı']) {
-        return text.to_lowercase();
-    }
-    text.chars()
-        .flat_map(|c| match c {
-            'İ' | 'ı' => 'i'.to_lowercase(),
-            _ => c.to_lowercase(),
-        })
-        .collect()
-}
-
-impl Entry {
-    pub fn resident(&self) -> Option<&Content> {
-        match &self.source {
-            Source::Memory(content) => Some(content),
-            Source::Favorite { .. } => None,
-        }
-    }
-
-    pub fn size(&self) -> usize {
-        match &self.source {
-            Source::Memory(content) => content.stored().len(),
-            Source::Favorite { size, .. } => *size,
-        }
-    }
-
-    fn plain_len(&self) -> Option<usize> {
-        match &self.source {
-            Source::Memory(content) => content.rich.as_ref().map(|_| content.data.len()),
-            Source::Favorite { plain_len, .. } => *plain_len,
-        }
-    }
-
-    fn stored_mime(&self) -> &str {
-        if self.plain_len().is_some() {
-            RICH
-        } else {
-            &self.mime
-        }
-    }
-
-    /// Disk I/O and verification run on a worker, not the GTK thread.
-    pub fn content(&self) -> io::Result<Content> {
-        match &self.source {
-            Source::Memory(content) => Ok(content.clone()),
-            Source::Favorite {
-                path,
-                size,
-                plain_len,
-                ..
-            } => {
-                let raw = config::read_regular(path, *size)?;
-                if raw.len() != *size || key_of(self.stored_mime(), &raw) != self.key {
-                    return Err(io::ErrorKind::InvalidData.into());
-                }
-                Content::parse(raw, plain_len.is_some()).ok_or(io::ErrorKind::InvalidData.into())
-            }
-        }
-    }
-
-    fn sample(&self) -> &[u8] {
-        match &self.source {
-            Source::Memory(content) => &content.data[..content.data.len().min(SEARCH_BYTES)],
-            Source::Favorite { sample, .. } => sample,
-        }
-    }
-
-    fn budget_favorite(item: &mut Rc<Self>, dir: &Path, remaining: &mut usize) {
-        if item.resident().is_none() {
-            return;
-        }
-        if item.size() > DESCRIBE_BYTES || item.size() > *remaining {
-            Rc::make_mut(item).source = Source::Favorite {
-                path: dir.join("favorites").join(&item.key),
-                size: item.size(),
-                plain_len: item.plain_len(),
-                sample: search_sample(&item.mime, item.sample()),
+impl Loaded {
+    /// Read both copies of favorites that the other vault has too, and prefer
+    /// ours. Reading can take long, so this runs on a worker.
+    pub fn compare(&mut self, known: Vec<Entry>) {
+        for known in known {
+            let ours = self.entries.iter().find(|e| e.key == known.key);
+            let keep = if ours.is_some_and(|entry| entry.content().is_ok()) {
+                Keep::Loaded
+            } else if known.content().is_ok() {
+                Keep::Known
+            } else {
+                Keep::Both
             };
-        } else {
-            *remaining -= item.size();
+            self.compared.insert(known.key, keep);
         }
     }
-
-    fn matches(&self, query: &Finder<'_>, lang: Lang) -> bool {
-        let text = self.search_text.get_or_init(|| {
-            let mut text = fold(&self.summary.label);
-            // Bound search work independently of the payload size. Never scan
-            // an entire large clipboard entry on each keypress.
-            let sample = self.sample();
-            if self.mime == PLAIN_UTF8
-                && sample != self.summary.label.as_bytes()
-                && let Some(body) = sample.utf8_chunks().next()
-            {
-                text.push('\n');
-                text.push_str(&fold(body.valid()));
-            } else if self.summary.html
-                && self.plain_len().is_none()
-                && let Some(body) = crate::classify::plain_text(&self.mime, sample)
-            {
-                text.push('\n');
-                text.push_str(&fold(&body));
-            }
-            text
-        });
-        if query.find(text.as_bytes()).is_some() {
-            return true;
-        }
-        let detail = self.summary.detail.render(lang);
-        let detail = if query.needle().contains(&b' ') {
-            format!("{} {detail}", self.summary.label)
-        } else {
-            detail
-        };
-        query.find(fold(&detail).as_bytes()).is_some()
-    }
 }
 
-fn search_sample(mime: &str, prefix: &[u8]) -> glib::Bytes {
-    if mime.starts_with("image/") {
-        glib::Bytes::from_static(b"")
-    } else {
-        glib::Bytes::from(&prefix[..prefix.len().min(SEARCH_BYTES)])
-    }
-}
-
-fn key_of(mime: &str, data: &[u8]) -> String {
-    // Keep the original MIME + NUL + payload format for existing favorites.
-    let mut sum = Sha256::new();
-    sum.update(mime.as_bytes());
-    sum.update([0]);
-    sum.update(data);
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut key = String::with_capacity(64);
-    for byte in sum.finalize() {
-        key.push(HEX[usize::from(byte >> 4)] as char);
-        key.push(HEX[usize::from(byte & 15)] as char);
-    }
-    key
-}
-
-fn build(mime: String, data: Vec<u8>, stamp_ms: i64, key: String) -> Option<Entry> {
-    let rich = mime == RICH;
-    let content = Content::parse(data, rich)?;
-    let mime = if rich { PLAIN_UTF8.to_owned() } else { mime };
-    let mut summary = describe(&mime, &content.data);
-    summary.html |= rich;
-    Some(Entry {
-        key,
-        stamp_ms,
-        mime,
-        source: Source::Memory(content),
-        summary,
-        pinned: false,
-        search_text: OnceCell::new(),
-    })
-}
-
-fn read_favorite(
-    path: PathBuf,
-    key: String,
-    mime: String,
-    stamp_ms: i64,
-    index: &glib::KeyFile,
-) -> io::Result<Option<Entry>> {
-    let (mut file, len) = config::open_regular(&path)?;
-    if len > MAX_ITEM as u64 {
-        return Err(io::ErrorKind::FileTooLarge.into());
-    }
-    let size = len as usize;
-    let mut prefix = vec![0; size.min(DESCRIBE_BYTES)];
-    file.read_exact(&mut prefix)?;
-    if size == prefix.len() {
-        if key_of(&mime, &prefix) != key {
-            remove_missing_ok(&path)?;
-            return Ok(None);
-        }
-        return Ok(build(mime, prefix, stamp_ms, key));
-    }
-
-    // Legacy rich favorites may have their separator beyond the prefix.
-    // The complete record is always split and verified again before use.
-    let plain_len = if mime == RICH {
-        Some(
-            memchr::memchr(0, &prefix)
-                .or_else(|| {
-                    index
-                        .uint64(&key, "plain_bytes")
-                        .ok()
-                        .and_then(|n| usize::try_from(n).ok())
-                        .filter(|&n| n >= prefix.len() && n < size)
-                })
-                .unwrap_or(size),
-        )
-    } else {
-        None
+/// Open a vault; safe off the main thread. Fails without touching any file
+/// when the key does not fit.
+pub fn load_vault(root: &Path, keeper: Keeper, key: &[u8]) -> io::Result<Loaded> {
+    let vault = Arc::new(Vault::new(root, keeper, key)?);
+    let mut loaded = Loaded {
+        vault: vault.clone(),
+        entries: Vec::new(),
+        dropped: false,
+        compared: HashMap::new(),
     };
-    let mime = if plain_len.is_some() {
-        PLAIN_UTF8.to_owned()
-    } else {
-        mime
+    let Some(text) = vault.read_index()? else {
+        return Ok(loaded);
     };
-    let visible_len = plain_len.unwrap_or(size);
-    let prefix = &prefix[..visible_len.min(prefix.len())];
-    let mut summary = describe_prefix(&mime, prefix, visible_len, || {
+    let index = glib::KeyFile::new();
+    if !text.is_empty() {
         index
-            .uint64(&key, "lines")
-            .ok()
-            .and_then(|n| usize::try_from(n).ok())
-            .filter(|&n| n > 0 && n <= visible_len)
-            .unwrap_or(1)
-    });
-    summary.html |= plain_len.is_some();
-    let source = Source::Favorite {
-        path,
-        size,
-        plain_len,
-        sample: search_sample(&mime, prefix),
-    };
-    Ok(Some(Entry {
-        key,
-        stamp_ms,
-        mime,
-        source,
-        summary,
-        pinned: true,
-        search_text: OnceCell::new(),
-    }))
-}
-
-/// Normalize, classify and hash a captured item; safe off the main thread.
-pub fn make_entry(mime: &str, data: Vec<u8>, stamp_ms: i64) -> Option<Entry> {
-    let (mime, data) = normalize(mime, data)?;
-    let key = key_of(&mime, &data);
-    build(mime, data, stamp_ms, key)
-}
-
-pub fn make_rich_entry(mime: &str, data: Vec<u8>, html: Vec<u8>, stamp_ms: i64) -> Option<Entry> {
-    // Some owners advertise their HTML bytes unchanged under every text alias.
-    // There is no independent plain rendition to prefer or store in that case.
-    if data == html {
-        return make_entry("text/html", html, stamp_ms);
+            .load_from_data(&text, glib::KeyFileFlags::NONE)
+            .map_err(io::Error::other)?;
     }
-    let Some((mime, mut plain)) = normalize(mime, data) else {
-        return make_entry("text/html", html, stamp_ms);
-    };
-    if html.len() < MAX_ITEM - plain.len() && !html.iter().all(u8::is_ascii_whitespace) {
-        plain.reserve_exact(1 + html.len());
-        plain.push(0);
-        plain.extend_from_slice(&html);
-        let key = key_of(RICH, &plain);
-        build(RICH.to_owned(), plain, stamp_ms, key)
-    } else {
-        let key = key_of(&mime, &plain);
-        build(mime, plain, stamp_ms, key)
+    let mut remaining = FAVORITE_BYTES;
+    for group in index.groups() {
+        if !glib::uuid_string_is_valid(&group) {
+            loaded.dropped = true;
+            continue;
+        }
+        match read_favorite(&vault, &group, &index)? {
+            Some(mut entry) => {
+                if entry.over_budget(&mut remaining) {
+                    entry.keep_on_disk();
+                }
+                loaded.entries.push(entry);
+            }
+            None => {
+                vault.remove(&group)?;
+                loaded.dropped = true;
+            }
+        }
+    }
+    vault.sweep(|name| index.has_group(name));
+    Ok(loaded)
+}
+
+/// Write queued favorites; safe off the main thread.
+fn flush(vault: &Vault) {
+    if let Err(e) = vault.flush() {
+        eprintln!("yadigar: could not save favorites: {e}");
     }
 }
 
-fn valid_key(key: &str) -> bool {
-    key.len() == 64 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+#[derive(Debug)]
+enum Slot {
+    /// No key at hand. Saved favorites, if any, stay on disk but are hidden.
+    Closed,
+    Open(Arc<Vault>),
+    /// The key is missing or wrong, or the index is unreadable. Never written.
+    Broken,
 }
 
 pub struct Store {
     dir: PathBuf,
+    key_file: PathBuf,
     /// Newest first.
     entries: Vec<Rc<Entry>>,
-    /// Never replace an index that we could not read completely.
-    read_only: bool,
+    keyring: Slot,
+    file: Slot,
     session_only: bool,
+    /// Favorites no longer listed whose files still exist, to bring them back
+    /// if removing them fails.
+    removing: Vec<Rc<Entry>>,
+    failed: bool,
 }
 
 impl Store {
-    /// Never access the favorites directory in session-only mode.
-    pub fn load(dir: PathBuf, session_only: bool) -> Self {
+    /// Never access the data directory or a key in session-only mode.
+    /// Favorites kept by the keyring arrive later, through `attach`.
+    pub fn load(dir: PathBuf, key_file: PathBuf, session_only: bool) -> Self {
         let mut store = Self {
             dir,
+            key_file,
             entries: Vec::new(),
-            read_only: false,
+            keyring: Slot::Closed,
+            file: Slot::Closed,
             session_only,
+            removing: Vec::new(),
+            failed: false,
         };
         if session_only {
             return store;
         }
-        if let Err(e) = store.load_favorites() {
-            eprintln!("yadigar: favorites are read-only: {e}");
-            store.read_only = true;
+        if store.dir.join("favorites.ini").exists() {
+            eprintln!("yadigar: unencrypted favorites of version 0.1.0 are not used");
         }
-        store.entries.sort_by_key(|e| std::cmp::Reverse(e.stamp_ms));
+        let loaded = match vault::read_key_file(&store.key_file) {
+            Ok(Some(key)) => load_vault(&store.dir, Keeper::File, &key),
+            Ok(None) if !Keeper::File.has_vault(&store.dir) => return store,
+            Ok(None) => Err(io::ErrorKind::NotFound.into()),
+            Err(e) => Err(e),
+        };
+        match loaded {
+            Ok(loaded) => store.attach(loaded),
+            Err(e) => store.set_broken(Keeper::File, &e),
+        }
         store
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn slot(&mut self, keeper: Keeper) -> &mut Slot {
+        match keeper {
+            Keeper::Keyring => &mut self.keyring,
+            Keeper::File => &mut self.file,
+        }
+    }
+
+    /// The key of the keyring's vault while it is open.
+    pub fn keyring_key(&self) -> Option<[u8; vault::KEY_BYTES]> {
+        match &self.keyring {
+            Slot::Open(vault) => Some(vault.key),
+            _ => None,
+        }
+    }
+
+    /// Saved favorites whose key is missing or wrong.
+    pub fn broken(&self) -> bool {
+        matches!(self.keyring, Slot::Broken) || matches!(self.file, Slot::Broken)
+    }
+
+    /// Favorites that wait for the keyring.
+    pub fn hidden(&self) -> bool {
+        matches!(self.keyring, Slot::Closed) && Keeper::Keyring.has_vault(&self.dir)
+    }
+
+    pub fn set_broken(&mut self, keeper: Keeper, error: &io::Error) {
+        eprintln!("yadigar: saved favorites ({keeper:?}) cannot be opened: {error}");
+        self.detach(keeper);
+        *self.slot(keeper) = Slot::Broken;
+    }
+
+    /// Favorites of the other vault that `loaded` has too, not compared yet.
+    pub fn duplicates(&self, loaded: &Loaded) -> Vec<Entry> {
+        self.entries
+            .iter()
+            .filter(|e| {
+                e.keeper().is_some_and(|k| k != loaded.vault.keeper)
+                    && !loaded.compared.contains_key(&e.key)
+                    && loaded.entries.iter().any(|new| new.key == e.key)
+            })
+            .map(|e| (**e).clone())
+            .collect()
+    }
+
+    /// Show the favorites of an opened vault. Files change in the background.
+    pub fn attach(&mut self, loaded: Loaded) {
+        if self.session_only {
+            return;
+        }
+        let vault = loaded.vault;
+        let mut changed = loaded.dropped;
+        let (mut drop_loaded, mut drop_known) = (Vec::new(), Vec::new());
+        *self.slot(vault.keeper) = Slot::Open(vault.clone());
+        for mut entry in loaded.entries {
+            if let Some(i) = self.position(&entry.key) {
+                // The same content was copied again, or starred once more
+                // while the keyring was away. Only drop a saved copy when the
+                // other one has been verified.
+                if self.entries[i].pinned {
+                    match loaded.compared.get(&entry.key) {
+                        Some(Keep::Loaded) => drop_known.extend(self.entries[i].saved.clone()),
+                        Some(Keep::Known) => {
+                            drop_loaded.extend(entry.saved.map(|saved| saved.name));
+                            continue;
+                        }
+                        Some(Keep::Both) | None => {
+                            self.insert_sorted(Rc::new(entry));
+                            continue;
+                        }
+                    }
+                }
+                let known = self.entries.remove(i).stamp_ms;
+                if known > entry.stamp_ms {
+                    entry.stamp_ms = known;
+                    changed = true;
+                }
+            }
+            self.insert_sorted(Rc::new(entry));
+        }
+        if changed || !drop_loaded.is_empty() {
+            self.save_order(&vault, drop_loaded);
+        }
+        if let Some(vault) = drop_known.first().map(|saved| saved.vault.clone()) {
+            self.save_order(&vault, drop_known.into_iter().map(|s| s.name).collect());
+        }
+    }
+
+    /// Forget a vault's key and hide its favorites. No favorite on disk changes.
+    pub fn detach(&mut self, keeper: Keeper) {
+        if let Slot::Open(vault) = self.slot(keeper) {
+            let vault = vault.clone();
+            flush(&vault);
+            self.settle();
+            flush(&vault);
+            self.entries.retain(|e| e.keeper() != Some(keeper));
+        }
+        *self.slot(keeper) = Slot::Closed;
     }
 
     pub fn set_session_only(&mut self, session_only: bool) {
         if self.session_only == session_only {
             return;
         }
-        let mut next = Self::load(self.dir.clone(), session_only);
+        self.flush();
+        let mut next = Self::load(self.dir.clone(), self.key_file.clone(), session_only);
         let saved: std::collections::HashSet<_> =
             next.entries.iter().map(|e| e.key.as_str()).collect();
         self.entries.retain_mut(|entry| {
@@ -394,87 +285,135 @@ impl Store {
         next.entries.append(&mut self.entries);
         next.entries.sort_by_key(|e| std::cmp::Reverse(e.stamp_ms));
         next.trim();
+        next.failed = self.failed;
         *self = next;
     }
 
-    fn load_favorites(&mut self) -> io::Result<()> {
-        if !self.dir.try_exists()? {
-            return Ok(());
+    /// The vault for new favorites: the keyring's when available, otherwise
+    /// the one with a key file, which is created for the first favorite.
+    fn writable(&mut self) -> io::Result<Arc<Vault>> {
+        if let Slot::Open(vault) = &self.keyring {
+            return Ok(vault.clone());
         }
-        config::private_dir(&self.dir)?;
-        let index = match config::read_keyfile(&self.index_path(), MAX_ITEM) {
-            Ok(index) => index,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e),
-        };
-        config::private_dir(&self.dir.join("favorites"))?;
-        let mut dropped = false;
-        let mut remaining = FAVORITE_BYTES;
-        for group in index.groups() {
-            let key = group.to_string();
-            if !valid_key(&key) {
-                dropped = true;
+        match &self.file {
+            Slot::Open(vault) => Ok(vault.clone()),
+            Slot::Closed if !Keeper::File.has_vault(&self.dir) => {
+                let vault = Arc::new(Vault::create(&self.dir, &self.key_file)?);
+                self.file = Slot::Open(vault.clone());
+                Ok(vault)
+            }
+            _ => Err(io::ErrorKind::PermissionDenied.into()),
+        }
+    }
+
+    /// The current index text of `vault`.
+    fn index(&self, vault: &Vault) -> String {
+        let index = glib::KeyFile::new();
+        for entry in &self.entries {
+            if entry.keeper() == Some(vault.keeper) {
+                entry.list_in(&index);
+            }
+        }
+        index.to_data().to_string()
+    }
+
+    /// Queue the current index, with a file to write before it and files to
+    /// remove after it.
+    fn queue(&self, vault: &Vault, add: Option<(String, glib::Bytes)>, remove: Vec<String>) {
+        vault.queue(self.index(vault), add, remove);
+    }
+
+    fn save_order(&self, vault: &Vault, remove: Vec<String>) {
+        self.queue(vault, None, remove);
+        drop(self.save());
+    }
+
+    fn vaults(&self) -> impl Iterator<Item = &Arc<Vault>> {
+        [&self.keyring, &self.file]
+            .into_iter()
+            .filter_map(|slot| match slot {
+                Slot::Open(vault) => Some(vault),
+                _ => None,
+            })
+    }
+
+    /// Write queued favorites in the background: the GTK thread never waits
+    /// for the disk. `settle` applies the outcome. `None` without any work.
+    pub fn save(&self) -> Option<gio::JoinHandle<()>> {
+        let vaults: Vec<_> = self.vaults().filter(|v| v.unsaved()).cloned().collect();
+        (!vaults.is_empty())
+            .then(|| gio::spawn_blocking(move || vaults.iter().for_each(|vault| flush(vault))))
+    }
+
+    /// Apply the outcome of finished writes: withdraw stars that could not be
+    /// saved, bring back favorites that could not be removed, and free the
+    /// memory of large saved ones. Returns whether any entry changed.
+    pub fn settle(&mut self) -> bool {
+        let mut changed = false;
+        let vaults: Vec<_> = self.vaults().cloned().collect();
+        for vault in vaults {
+            let failed = vault.take_failed();
+            if failed.add.is_empty() && failed.remove.is_empty() {
                 continue;
             }
-            let mime = index
-                .string(&key, "mime")
-                .map_err(io::Error::other)?
-                .to_string();
-            let stamp = index.int64(&key, "stamp").unwrap_or(0).max(0);
-            let path = self.payload_path(&key);
-            let mut entry = match read_favorite(path, key, mime, stamp, &index) {
-                Ok(Some(entry)) => entry,
-                Ok(None) => {
-                    dropped = true;
-                    continue;
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    dropped = true;
-                    continue;
-                }
-                Err(e) => return Err(e),
-            };
-            entry.pinned = true;
-            let mut entry = Rc::new(entry);
-            Entry::budget_favorite(&mut entry, &self.dir, &mut remaining);
-            self.entries.push(entry);
-        }
-        if dropped {
-            self.save_index()?;
-        }
-        Ok(())
-    }
-
-    fn index_path(&self) -> PathBuf {
-        self.dir.join("favorites.ini")
-    }
-
-    fn payload_path(&self, key: &str) -> PathBuf {
-        self.dir.join("favorites").join(key)
-    }
-
-    fn save_index(&self) -> io::Result<()> {
-        if self.read_only || self.session_only {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        let index = glib::KeyFile::new();
-        for e in self.entries.iter().filter(|e| e.pinned) {
-            index.set_string(&e.key, "mime", e.stored_mime());
-            if e.size() > DESCRIBE_BYTES {
-                if let Some(n) = e.plain_len() {
-                    index.set_uint64(&e.key, "plain_bytes", n as u64);
-                }
-                if let Detail::LinesSize { lines, .. } = e.summary.detail {
-                    index.set_uint64(&e.key, "lines", lines as u64);
+            for name in &failed.add {
+                self.removing.retain(|e| !e.is_saved_as(name));
+                if let Some(entry) = self.entries.iter_mut().find(|e| e.is_saved_as(name)) {
+                    let entry = Rc::make_mut(entry);
+                    entry.pinned = false;
+                    entry.saved = None;
+                    self.failed = true;
+                    changed = true;
                 }
             }
-            index.set_int64(&e.key, "stamp", e.stamp_ms);
+            let mut again = Vec::new();
+            for name in failed.remove {
+                let Some(at) = self.removing.iter().position(|e| e.is_saved_as(&name)) else {
+                    continue;
+                };
+                let known = self.position(&self.removing[at].key);
+                if let Some(i) = known.filter(|&i| self.entries[i].pinned) {
+                    // Starred again. Retry only along with that new file.
+                    if self.entries[i].unsettled() {
+                        again.push(name);
+                    }
+                    continue;
+                }
+                let mut entry = self.removing.swap_remove(at);
+                if let Some(i) = known {
+                    let stamp_ms = self.entries.remove(i).stamp_ms;
+                    if stamp_ms > entry.stamp_ms {
+                        Rc::make_mut(&mut entry).stamp_ms = stamp_ms;
+                    }
+                }
+                self.insert_sorted(entry);
+                self.failed = true;
+                changed = true;
+            }
+            // The index on disk may differ from what is listed again.
+            self.queue(&vault, None, again);
         }
-        let data = index.to_data();
-        if data.len() > MAX_ITEM {
-            return Err(io::ErrorKind::FileTooLarge.into());
+        self.removing.retain(|e| e.unsettled());
+        let mut remaining = FAVORITE_BYTES;
+        for entry in self.entries.iter_mut().filter(|e| e.saved.is_some()) {
+            if !entry.unsettled() && entry.over_budget(&mut remaining) {
+                Rc::make_mut(entry).keep_on_disk();
+                changed = true;
+            }
         }
-        config::write_private(&self.index_path(), data.as_bytes())
+        changed
+    }
+
+    /// Whether a star or a removal had to be undone since the last call.
+    pub fn take_failure(&mut self) -> bool {
+        std::mem::take(&mut self.failed)
+    }
+
+    /// Finish writing favorites, before a vault is closed.
+    pub fn flush(&mut self) {
+        self.vaults().for_each(|vault| flush(vault));
+        self.settle();
+        self.vaults().for_each(|vault| flush(vault));
     }
 
     pub fn get(&self, key: &str) -> Option<&Rc<Entry>> {
@@ -498,13 +437,10 @@ impl Store {
         }
         let mut entry = self.entries.remove(i);
         Rc::make_mut(&mut entry).stamp_ms = stamp_ms;
-        let pinned = entry.pinned;
+        let vault = entry.saved.as_ref().map(|saved| saved.vault.clone());
         self.insert_sorted(entry);
-        if pinned
-            && !self.session_only
-            && let Err(e) = self.save_index()
-        {
-            eprintln!("yadigar: could not save favorite order: {e}");
+        if let Some(vault) = vault {
+            self.save_order(&vault, Vec::new());
         }
     }
 
@@ -533,22 +469,19 @@ impl Store {
                 return true;
             }
             count += 1;
-            total += e.size();
+            total += e.footprint();
             count <= MAX_COUNT && total <= MAX_TOTAL
         });
     }
 
-    pub fn delete(&mut self, key: &str) -> io::Result<()> {
-        let Some(i) = self.position(key) else {
-            return Ok(());
-        };
-        if self.entries[i].pinned {
-            self.remove_favorite(i)?;
+    pub fn delete(&mut self, key: &str) {
+        if let Some(i) = self.position(key) {
+            let entry = self.entries.remove(i);
+            self.remove_saved(entry);
         }
-        self.entries.remove(i);
-        Ok(())
     }
 
+    /// Star an item now. Its file is written by `save`.
     pub fn pin(&mut self, key: &str) -> io::Result<()> {
         let Some(i) = self.position(key) else {
             return Ok(());
@@ -557,9 +490,9 @@ impl Store {
             return Ok(());
         }
         if self.session_only {
-            let mut bytes = self.entries[i].size();
+            let mut bytes = self.entries[i].footprint();
             for (n, favorite) in self.entries.iter().filter(|item| item.pinned).enumerate() {
-                bytes += favorite.size();
+                bytes += favorite.footprint();
                 if n + 1 >= MAX_COUNT || bytes > MAX_TOTAL {
                     return Err(io::ErrorKind::StorageFull.into());
                 }
@@ -567,59 +500,37 @@ impl Store {
             Rc::make_mut(&mut self.entries[i]).pinned = true;
             return Ok(());
         }
-        if self.read_only {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        config::private_dir(&self.dir)?;
-        let path = self.payload_path(key);
-        let content = self.entries[i]
-            .resident()
-            .ok_or(io::ErrorKind::InvalidData)?;
-        config::write_private(&path, content.stored())?;
-        Rc::make_mut(&mut self.entries[i]).pinned = true;
-        let saved = self.save_index();
-        if saved.is_err() {
-            Rc::make_mut(&mut self.entries[i]).pinned = false;
-            let _ = fs::remove_file(path);
-        } else {
-            let mut remaining = FAVORITE_BYTES;
-            for item in self.entries.iter_mut().filter(|e| e.pinned) {
-                Entry::budget_favorite(item, &self.dir, &mut remaining);
-            }
-        }
-        saved
-    }
-
-    fn remove_favorite(&mut self, i: usize) -> io::Result<()> {
-        if self.session_only {
-            Rc::make_mut(&mut self.entries[i]).pinned = false;
-            return Ok(());
-        }
-        config::private_dir(&self.dir.join("favorites"))?;
-        Rc::make_mut(&mut self.entries[i]).pinned = false;
-        if let Err(e) = self.save_index() {
-            Rc::make_mut(&mut self.entries[i]).pinned = true;
-            return Err(e);
-        }
-        if let Err(e) = remove_missing_ok(&self.payload_path(&self.entries[i].key)) {
-            Rc::make_mut(&mut self.entries[i]).pinned = true;
-            self.save_index()?;
-            return Err(e);
-        }
+        let vault = self.writable()?;
+        let entry = Rc::make_mut(&mut self.entries[i]);
+        let file = entry.save_in(vault.clone());
+        entry.pinned = file.is_some();
+        self.queue(
+            &vault,
+            Some(file.ok_or(io::ErrorKind::InvalidData)?),
+            Vec::new(),
+        );
         Ok(())
     }
 
-    pub fn unpin(&mut self, key: &str, content: Content) -> io::Result<()> {
-        let Some(i) = self.position(key) else {
-            return Ok(());
+    /// Queue the removal of a favorite's file, once it is no longer listed.
+    fn remove_saved(&mut self, favorite: Rc<Entry>) {
+        if let Some(saved) = &favorite.saved {
+            self.queue(&saved.vault, None, vec![saved.name.clone()]);
+            self.removing.push(favorite);
+        }
+    }
+
+    pub fn unpin(&mut self, key: &str, source: Source) {
+        let Some(i) = self.position(key).filter(|&i| self.entries[i].pinned) else {
+            return;
         };
-        if !self.entries[i].pinned {
-            return Ok(());
-        }
-        self.remove_favorite(i)?;
-        Rc::make_mut(&mut self.entries[i]).source = Source::Memory(content);
+        let favorite = self.entries[i].clone();
+        let entry = Rc::make_mut(&mut self.entries[i]);
+        entry.pinned = false;
+        entry.source = source;
+        entry.saved = None;
+        self.remove_saved(favorite);
         self.trim();
-        Ok(())
     }
 
     pub fn clear_unpinned(&mut self) {
@@ -677,41 +588,250 @@ impl Store {
     }
 }
 
-fn remove_missing_ok(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        other => other,
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::entry::{key_of, tests::noise};
     use super::*;
-    use crate::classify::Kind;
+    use crate::classify::{DESCRIBE_BYTES, Kind};
+    use crate::config;
+    use crate::normalize::{MAX_ITEM, PLAIN_UTF8};
+    use std::fs;
+
+    const KEYRING: [u8; vault::KEY_BYTES] = [1; vault::KEY_BYTES];
 
     fn text(s: &str, stamp: i64) -> Entry {
         make_entry("text/plain", s.as_bytes().to_vec(), stamp).unwrap()
     }
 
-    #[test]
-    fn favorite_keys_match_existing_glib_indexes() {
-        for (mime, payload) in [
-            (PLAIN_UTF8, "İşık".as_bytes()),
-            (RICH, b"plain\0<b>plain</b>"),
-            ("image/png", &[0xff, 0, 0x80]),
-        ] {
-            let mut legacy = glib::Checksum::new(glib::ChecksumType::Sha256).unwrap();
-            legacy.update(mime.as_bytes());
-            legacy.update(b"\0");
-            legacy.update(payload);
-            assert_eq!(key_of(mime, payload), legacy.string().unwrap().as_str());
+    fn open(dir: &Path, session_only: bool) -> Store {
+        Store::load(dir.to_owned(), dir.join("key"), session_only)
+    }
+
+    fn star(store: &mut Store, entry: Entry) -> String {
+        let key = entry.key.clone();
+        store.ingest(entry);
+        store.pin(&key).unwrap();
+        store.flush();
+        assert!(store.get(&key).unwrap().pinned);
+        key
+    }
+
+    fn file_of(store: &Store, key: &str) -> PathBuf {
+        let saved = store.get(key).unwrap().saved.as_ref().unwrap();
+        store
+            .dir
+            .join(match saved.vault.keeper {
+                Keeper::Keyring => "vault-keyring",
+                Keeper::File => "vault-local",
+            })
+            .join(&saved.name)
+    }
+
+    /// Every file below `dir`, with its content.
+    fn snapshot(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        for item in dir.read_dir().unwrap() {
+            let path = item.unwrap().path();
+            if path.is_dir() {
+                files.append(&mut snapshot(&path));
+            } else {
+                files.insert(path.clone(), fs::read(path).unwrap());
+            }
         }
+        files
+    }
+
+    #[test]
+    fn nothing_about_a_favorite_is_readable_on_disk() {
+        let dir = config::temp_dir();
+        let mut store = open(&dir, false);
+        let secret = "correct horse battery staple";
+        let html = b"<b>correct horse battery staple</b>";
+        star(&mut store, text(secret, 1));
+        let rich = make_rich_entry(PLAIN_UTF8, b"rich words".to_vec(), html.to_vec(), 2).unwrap();
+        star(&mut store, rich);
+        let large = format!("{secret}{}", "x".repeat(3 * DESCRIBE_BYTES));
+        star(&mut store, text(&large, 3));
+
+        let mut needles: Vec<Vec<u8>> = ["horse", "rich words", "text/plain", "yadigar", "stamp"]
+            .map(|s| s.as_bytes().to_vec())
+            .into();
+        for data in [secret.as_bytes(), large.as_bytes()] {
+            for digest in [
+                key_of(PLAIN_UTF8, data),
+                glib::compute_checksum_for_data(glib::ChecksumType::Sha256, data)
+                    .unwrap()
+                    .to_string(),
+            ] {
+                let raw = (0..64)
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&digest[i..i + 2], 16).unwrap())
+                    .collect();
+                needles.push(digest.into_bytes());
+                needles.push(raw);
+            }
+        }
+        let files = snapshot(&dir);
+        assert_eq!(files.len(), 5, "key, index and three favorites");
+        for (path, data) in &files {
+            for needle in &needles {
+                assert!(memchr::memmem::find(data, needle).is_none(), "{path:?}");
+                let name = path.file_name().unwrap().as_encoded_bytes();
+                assert!(memchr::memmem::find(name, needle).is_none(), "{path:?}");
+            }
+        }
+        assert_eq!(open(&dir, false).counts()[4], 3);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn favorites_hide_without_the_keyring_and_return_with_it() {
+        let dir = config::temp_dir();
+        let mut store = open(&dir, false);
+        store.attach(load_vault(&dir, Keeper::Keyring, &KEYRING).unwrap());
+        let strong = star(&mut store, text("strong", 1));
+        assert!(file_of(&store, &strong).starts_with(dir.join("vault-keyring")));
+        assert!(!dir.join("key").exists());
+        let before = snapshot(&dir);
+
+        store.detach(Keeper::Keyring);
+        assert!(store.get(&strong).is_none() && store.hidden() && !store.broken());
+        assert_eq!(snapshot(&dir), before);
+        let basic = star(&mut store, text("basic", 2));
+        assert!(file_of(&store, &basic).starts_with(dir.join("vault-local")));
+
+        let mut store = open(&dir, false);
+        assert!(store.hidden() && store.get(&strong).is_none());
+        assert!(store.get(&basic).unwrap().pinned);
+        store.attach(load_vault(&dir, Keeper::Keyring, &KEYRING).unwrap());
+        assert!(!store.hidden());
+        for key in [&strong, &basic] {
+            assert!(store.get(key).unwrap().pinned);
+        }
+        // Each vault keeps its own index.
+        store.touch(&basic, 9);
+        store.touch(&strong, 8);
+        store.flush();
+        let mut store = open(&dir, false);
+        store.attach(load_vault(&dir, Keeper::Keyring, &KEYRING).unwrap());
+        assert_eq!(store.get(&basic).unwrap().stamp_ms, 9);
+        assert_eq!(store.get(&strong).unwrap().stamp_ms, 8);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn content_starred_in_both_vaults_is_merged_without_losing_it() {
+        let break_end = |path: &Path| {
+            // The head stays intact, so only a full read can notice.
+            let mut bytes = fs::read(path).unwrap();
+            *bytes.last_mut().unwrap() ^= 1;
+            fs::write(path, bytes).unwrap();
+        };
+        let data = noise(2 * DESCRIBE_BYTES);
+        let image = |stamp| make_entry("image/png", data.clone(), stamp).unwrap();
+        for damaged in 0..3 {
+            let dir = config::temp_dir();
+            let mut store = open(&dir, false);
+            store.attach(load_vault(&dir, Keeper::Keyring, &KEYRING).unwrap());
+            let key = star(&mut store, image(1));
+            let strong = file_of(&store, &key);
+            store.detach(Keeper::Keyring);
+            star(&mut store, image(5));
+            let basic = file_of(&store, &key);
+            if damaged > 0 {
+                break_end(&strong);
+            }
+            if damaged > 1 {
+                break_end(&basic);
+            }
+            let mut loaded = load_vault(&dir, Keeper::Keyring, &KEYRING).unwrap();
+            loaded.compare(store.duplicates(&loaded));
+            assert!(store.duplicates(&loaded).is_empty());
+            store.attach(loaded);
+            store.flush();
+            let kept = (strong.exists(), basic.exists());
+            if damaged == 2 {
+                assert_eq!(kept, (true, true));
+                assert_eq!(store.counts()[4], 2);
+                fs::remove_dir_all(dir).unwrap();
+                continue;
+            }
+            assert_eq!(kept, (damaged == 0, damaged == 1));
+            assert_eq!(store.counts()[4], 1);
+            // Both indexes on disk agree with the files.
+            let mut reopened = open(&dir, false);
+            assert_eq!(reopened.counts()[4], damaged);
+            reopened.attach(load_vault(&dir, Keeper::Keyring, &KEYRING).unwrap());
+            for store in [&store, &reopened] {
+                assert_eq!(store.counts()[4], 1);
+                let entry = store.get(&key).unwrap();
+                assert_eq!(entry.stamp_ms, 5);
+                assert_eq!(entry.content().unwrap().data.as_ref(), data);
+            }
+            store.delete(&key);
+            store.flush();
+            assert!(!strong.exists() && !basic.exists());
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn favorites_starred_during_a_comparison_are_never_removed_unread() {
+        let dir = config::temp_dir();
+        let mut store = open(&dir, false);
+        store.attach(load_vault(&dir, Keeper::Keyring, &KEYRING).unwrap());
+        let key = star(&mut store, text("same", 1));
+        store.detach(Keeper::Keyring);
+        let loaded = load_vault(&dir, Keeper::Keyring, &KEYRING).unwrap();
+        assert!(store.duplicates(&loaded).is_empty());
+        star(&mut store, text("same", 2));
+        let basic = file_of(&store, &key);
+        assert_eq!(store.duplicates(&loaded).len(), 1);
+        store.attach(loaded);
+        store.flush();
+        assert!(basic.exists());
+        assert_eq!(store.counts()[4], 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_wrong_or_lost_key_never_changes_saved_favorites() {
+        let dir = config::temp_dir();
+        let mut store = open(&dir, false);
+        star(&mut store, text("basic", 1));
+        store.attach(load_vault(&dir, Keeper::Keyring, &KEYRING).unwrap());
+        star(&mut store, text("strong", 2));
+        let before = snapshot(&dir);
+
+        let error = load_vault(&dir, Keeper::Keyring, &[2; vault::KEY_BYTES]).err();
+        store.set_broken(Keeper::Keyring, &error.unwrap());
+        assert!(store.broken() && !store.hidden() && store.keyring_key().is_none());
+        assert_eq!(snapshot(&dir), before);
+
+        let key = fs::read(dir.join("key")).unwrap();
+        for replacement in [None, Some(vec![3; vault::KEY_BYTES]), Some(vec![3; 5])] {
+            fs::remove_file(dir.join("key")).unwrap_or_default();
+            if let Some(bytes) = &replacement {
+                fs::write(dir.join("key"), bytes).unwrap();
+            }
+            let mut store = open(&dir, false);
+            assert!(store.broken());
+            let new = text("new", 3);
+            let new_key = new.key.clone();
+            store.ingest(new);
+            assert!(store.pin(&new_key).is_err());
+            assert_eq!(fs::read(dir.join("key")).ok(), replacement);
+            fs::write(dir.join("key"), &key).unwrap();
+            assert_eq!(snapshot(&dir), before);
+        }
+        assert_eq!(open(&dir, false).counts()[4], 1);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn session_star_count_limit_keeps_the_first_star_off_disk() {
         let dir = config::temp_dir();
-        let mut store = Store::load(dir.clone(), true);
+        let mut store = open(&dir, true);
         let first = text("0", 0).key;
         for n in 0..750 {
             let entry = text(&n.to_string(), n);
@@ -737,7 +857,7 @@ mod tests {
     #[test]
     fn session_star_budget_rejects_overflow_without_evicting_other_stars() {
         let dir = config::temp_dir();
-        let mut store = Store::load(dir.clone(), true);
+        let mut store = open(&dir, true);
         let bytes = glib::Bytes::from_owned(vec![0; MAX_ITEM]);
         for n in 1..=MAX_TOTAL / MAX_ITEM {
             let mut entry = text(&n.to_string(), n as i64);
@@ -767,12 +887,13 @@ mod tests {
     fn small_favorites_over_budget_still_copy_and_search() {
         let dir = config::temp_dir();
         let original = "ö".repeat(DESCRIBE_BYTES / 2);
-        let mut item = Rc::new(text(&original, 1));
-        let path = dir.join("favorites").join(&item.key);
-        config::write_private(&path, original.as_bytes()).unwrap();
-        let mut remaining = DESCRIBE_BYTES - 1;
-        Entry::budget_favorite(&mut item, &dir, &mut remaining);
-        assert!(item.resident().is_none());
+        let mut store = open(&dir, false);
+        let key = star(&mut store, text(&original, 1));
+        let mut item = store.get(&key).unwrap().clone();
+        assert!(item.in_memory().is_some());
+        assert!(item.over_budget(&mut 1));
+        Rc::make_mut(&mut item).keep_on_disk();
+        assert!(item.in_memory().is_none());
         assert!(item.matches(&Finder::new("ö"), Lang::Tr));
         assert_eq!(item.content().unwrap().data.as_ref(), original.as_bytes());
         fs::remove_dir_all(dir).unwrap();
@@ -781,7 +902,7 @@ mod tests {
     #[test]
     fn session_stars_never_load_overwrite_or_migrate_disk_data() {
         let dir = config::temp_dir();
-        let mut store = Store::load(dir.clone(), true);
+        let mut store = open(&dir, true);
         let note = text("session", 2);
         let key = note.key.clone();
         store.ingest(note);
@@ -792,16 +913,17 @@ mod tests {
         assert!(dir.read_dir().unwrap().next().is_none());
         store.set_session_only(false);
         assert!(!store.get(&key).unwrap().pinned);
-        assert!(Store::load(dir.clone(), false).get(&key).is_none());
+        assert!(open(&dir, false).get(&key).is_none());
         store.pin(&key).unwrap();
-        let index = fs::read(store.index_path()).unwrap();
+        store.flush();
+        let saved = snapshot(&dir);
         store.set_session_only(true);
         assert!(store.get(&key).is_none());
         store.ingest(text("session", 4));
         store.pin(&key).unwrap();
-        store.delete(&key).unwrap();
-        assert_eq!(fs::read(store.index_path()).unwrap(), index);
-        assert!(Store::load(dir.clone(), true).get(&key).is_none());
+        store.delete(&key);
+        assert_eq!(snapshot(&dir), saved);
+        assert!(open(&dir, true).get(&key).is_none());
         store.set_session_only(false);
         assert_eq!(
             store.get(&key).unwrap().content().unwrap().data.as_ref(),
@@ -814,25 +936,26 @@ mod tests {
     fn deferred_favorites_keep_search_format_and_unpinned_bytes() {
         let dir = config::temp_dir();
         for len in [21, DESCRIBE_BYTES + 1] {
-            let mut store = Store::load(dir.clone(), false);
+            let mut store = open(&dir, false);
             let plain = format!("Başlık\nAranan\n{}", "a".repeat(len));
             let html = vec![b'z'; DESCRIBE_BYTES];
             let entry =
                 make_rich_entry(PLAIN_UTF8, plain.as_bytes().to_vec(), html.clone(), 1).unwrap();
             let summary = entry.summary.clone();
-            let key = entry.key.clone();
-            store.ingest(entry);
-            store.pin(&key).unwrap();
-            assert!(store.get(&key).unwrap().resident().is_none());
-            let mut store = Store::load(dir.clone(), false);
+            let key = star(&mut store, entry);
+            assert!(store.get(&key).unwrap().in_memory().is_none());
+            let mut store = open(&dir, false);
             let saved = store.get(&key).unwrap();
             assert_eq!(saved.summary, summary);
-            assert!(saved.resident().is_none());
+            assert!(saved.in_memory().is_none());
             assert!(saved.matches(&Finder::new("aranan"), Lang::Tr));
             let content = saved.content().unwrap();
             assert_eq!(content.formatted().as_ref(), html);
-            store.unpin(&key, content).unwrap();
-            assert!(!store.payload_path(&key).exists());
+            let path = file_of(&store, &key);
+            assert!(path.exists());
+            store.unpin(&key, saved.reload().unwrap());
+            store.flush();
+            assert!(!path.exists());
             assert_eq!(
                 store.get(&key).unwrap().content().unwrap().data.as_ref(),
                 plain.as_bytes()
@@ -844,23 +967,21 @@ mod tests {
     #[test]
     fn lazy_reads_reject_tampering_links_and_missing_files() {
         let dir = config::temp_dir();
-        let mut store = Store::load(dir.clone(), false);
+        let mut store = open(&dir, false);
         let bytes = vec![b'a'; DESCRIBE_BYTES + 1];
-        let entry = make_entry(PLAIN_UTF8, bytes.clone(), 1).unwrap();
-        let key = entry.key.clone();
-        store.ingest(entry);
-        store.pin(&key).unwrap();
-        let store = Store::load(dir.clone(), false);
-        let path = store.payload_path(&key);
+        let key = star(&mut store, make_entry(PLAIN_UTF8, bytes, 1).unwrap());
+        let store = open(&dir, false);
+        let path = file_of(&store, &key);
         let entry = store.get(&key).unwrap();
-        let mut tampered = bytes.clone();
-        tampered[DESCRIBE_BYTES] = b'b';
+        let sealed = fs::read(&path).unwrap();
+        let mut tampered = sealed.clone();
+        *tampered.last_mut().unwrap() ^= 1;
         fs::write(&path, tampered).unwrap();
         assert!(entry.content().is_err());
         fs::remove_file(&path).unwrap();
         assert!(entry.content().is_err());
         let other = dir.join("other");
-        fs::write(&other, bytes).unwrap();
+        fs::write(&other, sealed).unwrap();
         std::os::unix::fs::symlink(other, &path).unwrap();
         assert!(entry.content().is_err());
         fs::remove_dir_all(dir).unwrap();
@@ -869,15 +990,13 @@ mod tests {
     #[test]
     fn rich_favorites_keep_native_text_and_original_formatting_together() {
         let dir = config::temp_dir();
-        let mut store = Store::load(dir.clone(), false);
+        let mut store = open(&dir, false);
         let message = "zekayı kısınca kota da kısılıyor";
         let html = b"<li><div>different HTML content</div></li>";
         let entry =
             make_rich_entry(PLAIN_UTF8, message.as_bytes().to_vec(), html.to_vec(), 1).unwrap();
-        let key = entry.key.clone();
-        store.ingest(entry);
-        store.pin(&key).unwrap();
-        let store = Store::load(dir.clone(), false);
+        let key = star(&mut store, entry);
+        let store = open(&dir, false);
         let entry = store.get(&key).unwrap();
         assert_eq!(entry.summary.kind, Kind::Text);
         assert_eq!(entry.summary.label, message);
@@ -891,21 +1010,8 @@ mod tests {
     }
 
     #[test]
-    fn rich_text_fallbacks_keep_usable_content() {
-        let html = b"<p>first</p><p>second</p>";
-        let entry = make_rich_entry(PLAIN_UTF8, vec![], html.to_vec(), 1).unwrap();
-        assert_eq!(entry.summary.label, "first");
-        assert!(entry.matches(&Finder::new("second"), Lang::En));
-        let plain = b"  https://example.org/ \n";
-        let entry = make_rich_entry(PLAIN_UTF8, plain.to_vec(), vec![1; MAX_ITEM], 1).unwrap();
-        assert_eq!(entry.summary.kind, Kind::Url);
-        assert_eq!(entry.content().unwrap().data.as_ref(), plain);
-        assert!(!entry.summary.html);
-    }
-
-    #[test]
     fn dedupes_and_caps_history() {
-        let mut store = Store::load(config::temp_dir(), false);
+        let mut store = open(&config::temp_dir(), false);
         store.ingest(text("same", 1));
         store.ingest(text("same", 5));
         assert_eq!(store.counts()[0], 1);
@@ -921,7 +1027,7 @@ mod tests {
 
     #[test]
     fn search_matches_turkish_case_and_multiline_text_in_both_tabs() {
-        let mut store = Store::load(config::temp_dir(), false);
+        let mut store = open(&config::temp_dir(), false);
         let entry = text("İstanbul\nIŞIK", 4);
         let key = entry.key.clone();
         store.ingest(entry);
@@ -943,7 +1049,7 @@ mod tests {
     #[test]
     fn prune_keeps_favorites() {
         let dir = config::temp_dir();
-        let mut store = Store::load(dir.clone(), false);
+        let mut store = open(&dir, false);
         let old = text("old", 0);
         let kept = text("kept", 0);
         let (old_key, kept_key) = (old.key.clone(), kept.key.clone());
@@ -963,7 +1069,7 @@ mod tests {
     #[test]
     fn favorites_survive_reload_and_corruption_is_dropped() {
         let dir = config::temp_dir();
-        let mut store = Store::load(dir.clone(), false);
+        let mut store = open(&dir, false);
         let a = text("https://example.org/demo", 7);
         let b = text("second", 8);
         let (ka, kb) = (a.key.clone(), b.key.clone());
@@ -971,74 +1077,219 @@ mod tests {
         store.ingest(b);
         store.pin(&ka).unwrap();
         store.pin(&kb).unwrap();
-        assert!(dir.join("favorites").join(&ka).is_file());
-        fs::write(dir.join("favorites").join(&kb), b"tampered").unwrap();
+        store.flush();
+        let (a, b) = (file_of(&store, &ka), file_of(&store, &kb));
+        assert!(a.is_file());
+        fs::write(&b, b"tampered").unwrap();
 
-        let store = Store::load(dir.clone(), false);
+        let store = open(&dir, false);
         let entry = store.get(&ka).unwrap();
         assert!(entry.pinned);
         assert_eq!(entry.stamp_ms, 7);
         assert_eq!(entry.summary.kind, Kind::Url);
         assert!(store.get(&kb).is_none());
-        assert!(!dir.join("favorites").join(&kb).exists());
+        assert!(!b.exists());
         assert_eq!(store.counts(), [0, 0, 1, 0, 1]);
 
         let mut store = store;
-        store
-            .unpin(&ka, store.get(&ka).unwrap().content().unwrap())
-            .unwrap();
-        assert!(!dir.join("favorites").join(&ka).exists());
-        assert!(Store::load(dir.clone(), false).get(&ka).is_none());
+        store.unpin(&ka, store.get(&ka).unwrap().reload().unwrap());
+        store.flush();
+        assert!(!a.exists());
+        assert!(open(&dir, false).get(&ka).is_none());
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn failed_index_writes_leave_items_and_payloads_intact() {
         let dir = config::temp_dir();
-        let mut store = Store::load(dir.clone(), false);
-        let item = text("keep", 1);
+        let mut store = open(&dir, false);
+        star(&mut store, text("first", 1));
+        let item = text("keep", 2);
         let key = item.key.clone();
         store.ingest(item);
-        let index = store.index_path();
-        fs::create_dir(&index).unwrap();
-        assert!(store.pin(&key).is_err());
-        assert!(!store.get(&key).unwrap().pinned);
-        assert!(!store.payload_path(&key).exists());
-        fs::remove_dir(&index).unwrap();
-        store.pin(&key).unwrap();
+        let vault = dir.join("vault-local");
+        let index = vault.join("index");
         fs::rename(&index, dir.join("saved")).unwrap();
         fs::create_dir(&index).unwrap();
-        assert!(
-            store
-                .unpin(&key, store.get(&key).unwrap().content().unwrap())
-                .is_err()
-        );
-        assert!(store.delete(&key).is_err());
-        assert!(store.get(&key).unwrap().pinned);
-        assert_eq!(fs::read(store.payload_path(&key)).unwrap(), b"keep");
+        store.pin(&key).unwrap();
+        store.flush();
+        assert!(store.take_failure() && !store.take_failure());
+        assert!(!store.get(&key).unwrap().pinned);
+        assert!(store.get(&key).unwrap().in_memory().is_some());
+        assert_eq!(vault.read_dir().unwrap().count(), 2, "index and first");
+        fs::remove_dir(&index).unwrap();
+        store.pin(&key).unwrap();
+        store.flush();
+        assert!(!store.take_failure());
+        let path = file_of(&store, &key);
+        let written = fs::read(&index).unwrap();
+        fs::remove_file(&index).unwrap();
+        fs::create_dir(&index).unwrap();
+        store.unpin(&key, store.get(&key).unwrap().reload().unwrap());
+        assert!(!store.get(&key).unwrap().pinned);
+        store.flush();
+        assert!(store.take_failure() && store.get(&key).unwrap().pinned);
+        store.delete(&key);
+        assert!(store.get(&key).is_none());
+        store.flush();
+        assert!(store.take_failure() && store.get(&key).unwrap().pinned);
+        assert!(path.is_file());
+
+        // Starred again while the first file cannot go: one stays a favorite.
+        store.delete(&key);
+        store.ingest(text("keep", 9));
+        store.pin(&key).unwrap();
+        store.flush();
+        let entry = store.get(&key).unwrap();
+        assert!(entry.pinned && entry.content().is_ok());
+        assert_eq!(entry.stamp_ms, 9);
+        assert_eq!(file_of(&store, &key), path);
+        fs::remove_dir(&index).unwrap();
+        fs::write(&index, written).unwrap();
+        assert_eq!(open(&dir, false).counts()[4], 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn changes_during_a_write_keep_the_last_choice() {
+        let large = noise(2 * DESCRIBE_BYTES);
+        let image = || make_entry("image/png", large.clone(), 1).unwrap();
+        let key = image().key;
+        let vault = |store: &Store| store.vaults().next().unwrap().clone();
+
+        // Nothing was written yet when the star goes away again.
+        let dir = config::temp_dir();
+        let mut store = open(&dir, false);
+        store.ingest(image());
+        store.pin(&key).unwrap();
+        assert!(snapshot(&dir).is_empty(), "the GTK thread writes nothing");
+        store.unpin(&key, store.get(&key).unwrap().in_memory().unwrap());
+        store.flush();
+        assert!(!store.take_failure() && !store.get(&key).unwrap().pinned);
+        assert_eq!(snapshot(&dir).len(), 2, "key and index");
+
+        // Written, but the result has not arrived when it is deleted.
+        store.pin(&key).unwrap();
+        let path = file_of(&store, &key);
+        vault(&store).flush().unwrap();
+        assert!(path.is_file() && store.get(&key).unwrap().resident().is_some());
+        store.clear_unpinned();
+        store.delete(&key);
+        assert!(!store.settle() && path.is_file());
+        store.flush();
+        assert!(store.get(&key).is_none() && !path.exists());
+
+        // The write fails after the user gave the star up: not an error.
+        let index = dir.join("vault-local").join("index");
+        fs::remove_file(&index).unwrap();
+        fs::create_dir(&index).unwrap();
+        store.ingest(image());
+        store.pin(&key).unwrap();
+        vault(&store).flush().unwrap_err();
+        store.unpin(&key, store.get(&key).unwrap().in_memory().unwrap());
+        store.flush();
+        assert!(!store.take_failure() && !store.get(&key).unwrap().pinned);
+
+        // A new policy or a closing keyring waits for the star, and an item
+        // that cannot be saved stays in the history.
+        store.pin(&key).unwrap();
+        store.set_session_only(true);
+        assert!(store.take_failure() && !store.get(&key).unwrap().pinned);
+        store.set_session_only(false);
+        fs::remove_dir(&index).unwrap();
+        store.attach(load_vault(&dir, Keeper::Keyring, &KEYRING).unwrap());
+        store.pin(&key).unwrap();
+        store.detach(Keeper::Keyring);
+        assert!(store.get(&key).is_none() && store.hidden());
+        store.attach(load_vault(&dir, Keeper::Keyring, &KEYRING).unwrap());
+        let entry = store.get(&key).unwrap();
+        assert!(entry.pinned && entry.in_memory().is_none());
+        assert_eq!(entry.content().unwrap().data.as_ref(), large);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_item_stays_when_the_key_file_cannot_be_written() {
+        let dir = config::temp_dir();
+        let mut store = open(&dir, false);
+        fs::create_dir(dir.join("key")).unwrap();
+        let item = text("item", 1);
+        let key = item.key.clone();
+        store.ingest(item);
+        store.pin(&key).unwrap();
+        store.flush();
+        assert!(store.take_failure() && !store.get(&key).unwrap().pinned);
+        assert!(!Keeper::File.has_vault(&dir));
+        fs::remove_dir(dir.join("key")).unwrap();
+        store.pin(&key).unwrap();
+        store.flush();
+        assert!(!store.take_failure());
+        assert!(open(&dir, false).get(&key).unwrap().pinned);
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn unreadable_index_is_not_overwritten() {
         let dir = config::temp_dir();
-        let index = dir.join("favorites.ini");
-        fs::write(&index, b"broken index").unwrap();
-        let mut store = Store::load(dir.clone(), false);
+        star(&mut open(&dir, false), text("old", 1));
+        fs::write(dir.join("vault-local").join("index"), b"broken index").unwrap();
+        let before = snapshot(&dir);
+        let mut store = open(&dir, false);
+        assert!(store.broken());
         let item = text("new", 1);
         let key = item.key.clone();
         store.ingest(item);
         assert!(store.pin(&key).is_err());
-        assert_eq!(fs::read(index).unwrap(), b"broken index");
+        assert_eq!(snapshot(&dir), before);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn leftovers_of_a_crash_are_removed_only_with_a_readable_index() {
+        let dir = config::temp_dir();
+        let mut store = open(&dir, false);
+        let key = star(&mut store, text("kept", 1));
+        let kept = file_of(&store, &key);
+        let vault = dir.join("vault-local");
+        let id = glib::uuid_string_random();
+        let leftovers = [vault.join(id.as_str()), vault.join(format!(".{id}.tmp"))];
+        let other = vault.join("notes.txt");
+        for path in leftovers.iter().chain([&other]) {
+            fs::write(path, b"left").unwrap();
+        }
+        let index = fs::read(vault.join("index")).unwrap();
+        fs::write(vault.join("index"), b"broken").unwrap();
+        assert!(open(&dir, false).broken());
+        assert!(leftovers.iter().all(|path| path.exists()));
+        fs::write(vault.join("index"), index).unwrap();
+        assert!(open(&dir, false).get(&key).unwrap().pinned);
+        assert!(!leftovers.iter().any(|path| path.exists()));
+        assert!(kept.exists() && other.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn closing_an_absent_keyring_leaves_the_other_vault_to_the_background() {
+        let dir = config::temp_dir();
+        let mut store = open(&dir, false);
+        let item = text("item", 1);
+        let key = item.key.clone();
+        store.ingest(item);
+        store.pin(&key).unwrap();
+        store.detach(Keeper::Keyring);
+        assert!(snapshot(&dir).is_empty() && store.get(&key).unwrap().pinned);
+        store.flush();
+        assert!(open(&dir, false).get(&key).unwrap().pinned);
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn byte_limit_and_late_arrivals_keep_the_newest_items() {
         let dir = config::temp_dir();
-        let mut store = Store::load(dir.clone(), false);
+        let mut store = open(&dir, false);
         let shared = glib::Bytes::from_owned(vec![0u8; MAX_ITEM]);
-        for stamp in [2, 1, 4, 3, 5] {
+        let newest = (MAX_TOTAL / MAX_ITEM) as i64 + 1;
+        for stamp in [2, 1, 4, 3].into_iter().chain(5..=newest) {
             let mut item = text(&stamp.to_string(), stamp);
             item.source = Source::Memory(Content {
                 data: shared.clone(),
@@ -1049,7 +1300,7 @@ mod tests {
         store.ingest(text("5", 0));
         assert_eq!(
             store.entries.iter().map(|e| e.stamp_ms).collect::<Vec<_>>(),
-            [5, 4, 3, 2]
+            (2..=newest).rev().collect::<Vec<_>>()
         );
         assert!(make_entry("image/png", vec![0; MAX_ITEM + 1], 0).is_none());
         fs::remove_dir_all(dir).unwrap();

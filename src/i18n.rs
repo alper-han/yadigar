@@ -90,6 +90,10 @@ messages! {
     EmptyFavorites => "Starred items stay here", "Yıldızladığın kayıtlar burada kalır";
     EmptyPrivate => "Private mode is on; nothing is recorded", "Gizli mod açık, geçmiş kaydedilmiyor";
     CaptureLost => "New copies aren’t being saved. Reconnecting…", "Yeni kopyaladıkların kaydedilmiyor. Yeniden bağlanılıyor…";
+    KeyAbsent => "Basic protection: no keyring found", "Temel koruma: anahtarlık bulunamadı";
+    KeyLocked => "Basic protection: the keyring is locked or unavailable", "Temel koruma: anahtarlık kilitli veya kullanılamıyor";
+    KeyHidden => "Some favorites stay hidden until the keyring is available", "Anahtarlık açılana kadar bazı favoriler gizli kalır";
+    KeyLost => "Saved favorites can’t be opened. Their key or files are missing or damaged", "Kayıtlı favoriler açılamıyor. Anahtar veya dosyalar eksik ya da bozuk";
     Preview => "Preview", "Önizleme";
     QrCode => "QR code", "QR kod";
     NoPreview => "No preview", "Önizleme yok";

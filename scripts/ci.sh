@@ -6,7 +6,8 @@ case $1 in
     sudo apt-get update
     sudo apt-get install -y --no-install-recommends build-essential pkg-config libglib2.0-dev-bin libgtk-4-dev libgtk4-layer-shell-dev \
       webp-pixbuf-loader librsvg2-common desktop-file-utils shellcheck patchelf dbus-daemon fonts-dejavu-core \
-      sway swaybg wl-clipboard grim wayland-utils xvfb xauth xclip libxtst6 python3-xlib icu-devtools zstd x11-xkb-utils x11-apps ffmpeg weston xwayland
+      sway swaybg wl-clipboard grim wayland-utils xvfb xauth xclip libxtst6 python3-xlib icu-devtools zstd x11-xkb-utils x11-apps ffmpeg weston xwayland \
+      gnome-keyring libglib2.0-bin
     ffmpeg -hide_banner -protocols | grep -Ex '[[:space:]]+fd'
     rustup toolchain install "$TOOLCHAIN" --profile minimal --component clippy,rustfmt
     export RUSTUP_TOOLCHAIN=$TOOLCHAIN
@@ -35,7 +36,7 @@ case $1 in
     stage=$(mktemp -d)
     trap 'rm -rf "$stage"' EXIT
     scripts/install.sh target/debug/yadigar "$stage" /usr
-    for check in runtime e2e x11; do
+    for check in runtime e2e x11 keyring; do
       YADIGAR_E2E_OUT="$RUNNER_TEMP/screens/$check" "tests/$check.sh" "$stage/usr/bin/yadigar"
     done;;
   *) exit 2;;

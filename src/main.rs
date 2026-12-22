@@ -10,11 +10,13 @@ mod classify;
 mod config;
 mod highlight;
 mod i18n;
+mod keyring;
 mod normalize;
 mod preview;
 mod store;
 mod theme;
 mod ui;
+mod vault;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
@@ -31,7 +33,7 @@ Commands:
   --client [toggle|show] Only contact an existing instance; never start recording
   private on|off|toggle  Pause or resume recording
   clear                  Forget the session history (favorites stay)
-  status                 Print the capture backend and item counts
+  status                 Print the capture backend, item counts and protection of favorites
   quit                   Stop Yadigar; the session history is forgotten
 ";
 

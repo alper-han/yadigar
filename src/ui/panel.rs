@@ -23,6 +23,7 @@ const HINTS: [(&str, Msg); 5] = [
 ];
 const TAB_ICONS: [&str; 5] = ["notes", "image", "link", "folder", "star"];
 const IMAGES_TAB: usize = 1;
+const FAVORITES_TAB: usize = 4;
 
 struct Chip {
     button: gtk::Button,
@@ -202,7 +203,6 @@ impl Panel {
 
         let notice = gtk::Label::new(None);
         notice.add_css_class("yd-notice");
-        notice.add_css_class("yd-alert");
         notice.set_wrap(true);
         notice.set_xalign(0.0);
         notice.set_visible(false);
@@ -724,12 +724,25 @@ impl Panel {
         self.focus_search();
     }
 
+    /// Lost recording concerns every tab, the protection of favorites only theirs.
     fn update_notice(&self, app: &app::App) {
         let lost = crate::capture::wayland::failed();
-        if lost {
-            self.notice.set_text(tr(app.lang(), Msg::CaptureLost));
+        let msg = if lost {
+            Some(Msg::CaptureLost)
+        } else if self.tab.get() == FAVORITES_TAB {
+            app.protection().notice()
+        } else {
+            None
+        };
+        if let Some(msg) = msg {
+            self.notice.set_text(tr(app.lang(), msg));
         }
-        self.notice.set_visible(lost);
+        if lost {
+            self.notice.add_css_class("yd-alert");
+        } else {
+            self.notice.remove_css_class("yd-alert");
+        }
+        self.notice.set_visible(msg.is_some());
     }
 
     /// Fill the grid for the current tab and query.
@@ -761,7 +774,7 @@ impl Panel {
         if n == 0 {
             let (icon_name, msg) = if !query.is_empty() {
                 ("search_off", Msg::EmptySearch)
-            } else if tab == 4 {
+            } else if tab == FAVORITES_TAB {
                 (TAB_ICONS[tab], Msg::EmptyFavorites)
             } else if config::is_private() {
                 (TAB_ICONS[tab], Msg::EmptyPrivate)
@@ -862,9 +875,7 @@ impl Panel {
     }
 
     pub fn delete(&self, key: &str) {
-        if !app::get().delete(key) {
-            self.fail();
-        }
+        app::get().delete(key);
     }
 
     pub fn set_pinned(&self, key: &str, pinned: bool) {

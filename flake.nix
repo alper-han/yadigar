@@ -79,8 +79,8 @@
       default = pkgs.mkShell {
         nativeBuildInputs = with pkgs; [rustc cargo rustfmt clippy pkg-config glib alejandra];
         buildInputs = gtkInputs pkgs;
-        # Isolated test tools (tests/e2e.sh, tests/x11.sh).
-        packages = with pkgs; [bubblewrap sway wl-clipboard grim xvfb xauth wayland-utils weston xwayland xclip crossmacro setxkbmap xwd ffmpeg-headless dbus shellcheck desktop-file-utils (python3.withPackages (ps: [ps.python-xlib])) openssl jq patchelf zstd];
+        # Isolated test tools (tests/e2e.sh, tests/x11.sh, tests/keyring.sh).
+        packages = with pkgs; [bubblewrap sway wl-clipboard grim xvfb xauth wayland-utils weston xwayland xclip crossmacro setxkbmap xwd ffmpeg-headless dbus gnome-keyring shellcheck desktop-file-utils (python3.withPackages (ps: [ps.python-xlib])) openssl jq patchelf zstd];
         shellHook = ''
           export RUST_BACKTRACE=1
         '';
