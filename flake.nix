@@ -31,7 +31,7 @@
       runtime = builtins.readFile ./data/runtime.sh + "\nyadigar_runtime ${libc} ${flags}";
       source = lib.fileset.toSource {
         root = ./.;
-        fileset = lib.fileset.unions [./Cargo.toml ./Cargo.lock ./build.rs ./src ./data ./LICENSE-MIT ./LICENSE-APACHE];
+        fileset = lib.fileset.unions [./Cargo.toml ./Cargo.lock ./build.rs ./src ./data ./LICENSE-MIT ./LICENSE-APACHE ./NOTICE];
       };
     in
       pkgs.rustPlatform.buildRustPackage {
